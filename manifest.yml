@@ -98,6 +98,9 @@ modules:
       handler: index.listBlockers
     - key: draftGoNoGo
       handler: index.draftGoNoGo
+  sql:
+    - key: main
+      engine: mysql
 resources:
   - key: agent-prompt
     path: prompts
@@ -118,6 +121,6 @@ app:
   runtime:
     name: nodejs24.x
     memoryMB: 256
-  # TODO(M0): placeholder — `forge register` replaces this with the real app id after login.
-  # Never invent an app id; the CLI assigns it.
-  id: ari:cloud:ecosystem::app/00000000-0000-0000-0000-000000000000
+  # App id assigned by `forge register` (CI run #8, 4 Dec 2026) in the
+  # "ShipCheck" Developer Space. Matches the Developer Console app.
+  id: ari:cloud:ecosystem::app/c08f09b6-03bb-47ba-8f75-76f0d584346f
