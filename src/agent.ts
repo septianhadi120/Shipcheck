@@ -1,0 +1,270 @@
+// ShipCheck Rovo actions + shared scope-readiness computation.
+// Actions are GET-only (agents triggered by automation rules never call
+// CREATE/UPDATE/DELETE/TRIGGER actions). Every action returns plain JSON the
+// agent verbalises, with a `notes` array for anything that could not be read
+// — the prompt tells the agent to say "may be incomplete" instead of "nothing".
+import { computeReadiness, DEFAULT_THRESHOLDS, ReadinessScore, ScoringInput, Thresholds } from "./scoring";
+import { epicIssues, getIssue, isReviewStatus, JiraIssue, listVersions, remoteLinks, versionIssues } from "./jira";
+import { getThresholds, saveScore } from "./storage";
+import { twgAll, Q, workItemAri } from "./twg";
+
+const DONE = /^(done|closed|resolved)$/i;
+const isDone = (status: string) => DONE.test(status);
+const daysAgo = (iso: string) => (Date.now() - new Date(iso).getTime()) / 86400000;
+
+export interface ScopeRef {
+  type: "version" | "epic";
+  key: string;
+  name: string;
+  projectKey: string;
+}
+
+export interface ReadinessResult extends ReadinessScore {
+  totalIssues: number;
+  blockers: Array<{ key: string; summary: string; status: string; url: string }>;
+  goals: Array<{ name: string; url: string }>;
+  notes: string[];
+}
+
+// Resolve project + scope from action inputs (or from context). Returns an
+// error string when the scope cannot be determined — the agent then asks.
+export async function resolveScope(payload: any): Promise<{ scope: ScopeRef | null; error: string | null }> {
+  const projectKey = String(payload?.projectKey || "").trim().toUpperCase();
+  const scopeKey = String(payload?.scopeKey || "").trim();
+  const contextIssueKey = String(payload?.context?.jira?.issueKey || "").trim().toUpperCase();
+  const projectFromContext = String(payload?.context?.jira?.projectKey || "").trim().toUpperCase();
+
+  // Epic key given (PROJ-123) — project is its prefix.
+  if (/^[A-Z][A-Z0-9]+-\d+$/.test(scopeKey)) {
+    const project = projectKey || scopeKey.split("-")[0];
+    const issue = await getIssue(scopeKey);
+    if (!issue.ok) return { scope: null, error: `Could not read epic ${scopeKey} (${issue.error}).` };
+    return {
+      scope: { type: "epic", key: scopeKey, name: issue.data.summary || scopeKey, projectKey: project },
+      error: null,
+    };
+  }
+  // Version name given — needs a project to look the version up in.
+  const project = projectKey || projectFromContext;
+  if (scopeKey && project) {
+    const versions = await listVersions(project);
+    if (!versions.ok) return { scope: null, error: `Could not list versions for ${project} (${versions.error}).` };
+    const v = versions.data.find((x) => x.name.toLowerCase() === scopeKey.toLowerCase());
+    if (!v) {
+      return {
+        scope: null,
+        error: `No version named "${scopeKey}" in ${project}. Available: ${versions.data.map((x) => x.name).join(", ") || "none"}.`,
+      };
+    }
+    return { scope: { type: "version", key: v.id, name: v.name, projectKey: project }, error: null };
+  }
+  // Open on an issue — use its parent epic when it has one.
+  if (contextIssueKey) {
+    const issue = await getIssue(contextIssueKey);
+    if (issue.ok) {
+      const parent = (issue.data as any).parentKey;
+      if (parent) {
+        return {
+          scope: { type: "epic", key: parent, name: parent, projectKey: parent.split("-")[0] },
+          error: null,
+        };
+      }
+    }
+  }
+  return {
+    scope: null,
+    error: "Tell me the project key and a version name (for example 2.4) or an epic key (for example PROJ-12).",
+  };
+}
+
+async function buildScoringInput(
+  scope: ScopeRef,
+  thresholds: Thresholds,
+  notes: string[],
+): Promise<{ input: ScoringInput | null; issues: JiraIssue[]; error: string | null }> {
+  const fetched =
+    scope.type === "version"
+      ? await versionIssues(scope.projectKey, scope.key)
+      : await epicIssues(scope.key);
+  if (!fetched.ok) return { input: null, issues: [], error: `Could not read issues in scope (${fetched.error}).` };
+  const issues = fetched.data;
+  const byKey = new Map(issues.map((i) => [i.key, i]));
+
+  // Open blockers: issues linked as "is blocked by" an unresolved issue.
+  const blockerKeys = new Set<string>();
+  for (const issue of issues) {
+    for (const link of issue.issueLinks) {
+      if (link.inwardIssueKey && /block/i.test(link.type)) blockerKeys.add(link.inwardIssueKey);
+    }
+  }
+  const blockers: Array<{ key: string; summary: string; status: string; url: string }> = [];
+  for (const key of blockerKeys) {
+    const known = byKey.get(key);
+    if (known) {
+      if (!isDone(known.status)) blockers.push({ key, summary: known.summary, status: known.status, url: known.webUrl });
+    } else {
+      const r = await getIssue(key);
+      if (r.ok && !isDone(r.data.status)) {
+        blockers.push({ key, summary: r.data.summary, status: r.data.status, url: r.data.webUrl });
+      } else if (!r.ok) {
+        notes.push(`Blocker ${key} could not be read: ${r.error}`);
+      }
+    }
+  }
+
+  const unassignedCriticals = issues
+    .filter((i) => !isDone(i.status) && !i.assignee && /^(highest|high)$/i.test(i.priority || ""))
+    .map((i) => ({ key: i.key, summary: i.summary, priority: i.priority || "" }));
+
+  const staleReviews = issues
+    .filter((i) => !isDone(i.status) && isReviewStatus(i.status) && daysAgo(i.updated) > thresholds.staleDays)
+    .map((i) => ({ key: i.key, summary: i.summary, daysInStatus: Math.floor(daysAgo(i.updated)) }));
+
+  const lateScope = issues
+    .filter((i) => daysAgo(i.created) <= thresholds.lateScopeDays)
+    .map((i) => ({ key: i.key, summary: i.summary, addedDaysAgo: Math.floor(daysAgo(i.created)) }));
+
+  // Linked Confluence pages: counted as decision context, but their open/closed
+  // status is NOT verified in this skeleton (M2 wires the Confluence content
+  // API). We report the count honestly and do not penalise for it.
+  let confluenceLinks = 0;
+  for (const issue of issues.slice(0, 20)) {
+    const r = await remoteLinks(issue.key);
+    if (r.ok) confluenceLinks += r.data.filter((l) => /atlassian\.net\/wiki|\/wiki\//i.test(l.url)).length;
+  }
+  if (issues.length > 20) notes.push(`Confluence links checked for the first 20 of ${issues.length} issues only.`);
+  if (confluenceLinks > 0) {
+    notes.push(`${confluenceLinks} linked Confluence page(s) found; decision open/closed status is not verified yet.`);
+  }
+
+  const input: ScoringInput = {
+    scope: { type: scope.type, key: scope.name, name: scope.name },
+    openBlockers: blockers.map((b) => ({ key: b.key, summary: b.summary, status: b.status })),
+    unassignedCriticals,
+    openDecisions: [],
+    staleReviews,
+    lateScope,
+    totalIssues: issues.length,
+  };
+  return { input, issues, error: null };
+}
+
+// Goals linked to the scope's issues via Teamwork Graph (best effort).
+async function scopeGoals(
+  issues: JiraIssue[],
+  cloudId: string | undefined,
+  notes: string[],
+): Promise<Array<{ name: string; url: string }>> {
+  if (!cloudId) {
+    notes.push("Teamwork Graph goals skipped: no cloud id in context.");
+    return [];
+  }
+  const goals = new Map<string, { name: string; url: string }>();
+  for (const issue of issues.slice(0, 10)) {
+    const r = await twgAll(
+      "workItemGoals",
+      Q.workItemGoals,
+      { id: workItemAri(cloudId, issue.id) },
+      "jiraWorkItemGoals",
+      1,
+    );
+    if (!r.ok) {
+      notes.push(`Goals for ${issue.key} could not be read: ${r.error}`);
+      continue;
+    }
+    for (const g of r.nodes as any[]) goals.set(g.url || g.name, { name: g.name, url: g.url });
+  }
+  if (issues.length > 10) notes.push(`Teamwork Graph goals checked for the first 10 of ${issues.length} issues only.`);
+  return [...goals.values()];
+}
+
+export async function computeScopeReadiness(
+  scope: ScopeRef,
+  payload: any,
+): Promise<ReadinessResult | { error: string }> {
+  const notes: string[] = [];
+  const t = await getThresholds(`${scope.projectKey}:${scope.name}`);
+  const thresholds = t.ok ? t.data : DEFAULT_THRESHOLDS;
+  if (!t.ok) notes.push(`Saved thresholds could not be read (${t.error}); using defaults.`);
+
+  const built = await buildScoringInput(scope, thresholds, notes);
+  if (!built.input) return { error: built.error as string };
+  const score = computeReadiness(built.input, thresholds);
+  const goals = await scopeGoals(built.issues, payload?.context?.cloudId, notes);
+
+  const blockers = (built.input.openBlockers as Array<{ key: string; summary: string; status: string }>).map((b) => {
+    const found = built.issues.find((i) => i.key === b.key);
+    return { ...b, url: found ? found.webUrl : "" };
+  });
+
+  // Best-effort history write — a storage failure must not fail the action.
+  const saved = await saveScore({
+    scopeType: scope.type,
+    scopeKey: `${scope.projectKey}:${scope.name}`,
+    score: score.score,
+    band: score.band,
+    signalsJson: JSON.stringify(score.signals),
+    computedAt: score.computedAt,
+    computedBy: String(payload?.context?.accountId || "rovo-agent"),
+  });
+  if (!saved.ok) notes.push(`Score history could not be saved (${saved.error}).`);
+
+  return { ...score, totalIssues: built.input.totalIssues, blockers, goals, notes };
+}
+
+// Rovo action 1: readiness score.
+export async function getReadiness(payload: any) {
+  const resolved = await resolveScope(payload);
+  if (!resolved.scope) return { error: resolved.error };
+  const r = await computeScopeReadiness(resolved.scope, payload);
+  if ("error" in r) return { error: r.error };
+  return {
+    scope: `${resolved.scope.name} (${resolved.scope.type})`,
+    scopeKey: `${resolved.scope.projectKey}:${resolved.scope.name}`,
+    score: r.score,
+    band: r.band,
+    verdict: r.verdict,
+    totalIssues: r.totalIssues,
+    signals: r.signals.map((s) => ({ label: s.label, penalty: s.penalty, value: s.value, detail: s.detail })),
+    goals: r.goals,
+    notes: r.notes,
+  };
+}
+
+// Rovo action 2: blockers only.
+export async function listBlockers(payload: any) {
+  const resolved = await resolveScope(payload);
+  if (!resolved.scope) return { error: resolved.error };
+  const r = await computeScopeReadiness(resolved.scope, payload);
+  if ("error" in r) return { error: r.error };
+  return {
+    scope: `${resolved.scope.name} (${resolved.scope.type})`,
+    score: r.score,
+    blockers: r.blockers,
+    unassignedCriticals: r.signals.find((s) => s.id === "unassigned-criticals")?.detail || "",
+    staleReviews: r.signals.find((s) => s.id === "stale-reviews")?.detail || "",
+    notes: r.notes,
+  };
+}
+
+// Rovo action 3: go/no-go draft.
+export async function draftGoNoGo(payload: any) {
+  const resolved = await resolveScope(payload);
+  if (!resolved.scope) return { error: resolved.error };
+  const r = await computeScopeReadiness(resolved.scope, payload);
+  if ("error" in r) return { error: r.error };
+  const mustChange = r.signals
+    .filter((s) => s.penalty > 0)
+    .map((s) => `${s.label}: ${s.detail}`);
+  const lines = [
+    `Go/No-Go — ${resolved.scope.name} (${resolved.scope.type})`,
+    `Score: ${r.score}/100 — ${r.verdict}`,
+    ``,
+    `Blockers (${r.blockers.length}):`,
+    ...r.blockers.map((b) => `- ${b.key}: ${b.summary} (${b.status})`),
+    ``,
+    `Must change before shipping:`,
+    ...(mustChange.length > 0 ? mustChange.map((m) => `- ${m}`) : ["- Nothing blocking."]),
+  ];
+  return { scope: `${resolved.scope.name} (${resolved.scope.type})`, score: r.score, band: r.band, summary: lines.join("\n"), mustChange, notes: r.notes };
+}
