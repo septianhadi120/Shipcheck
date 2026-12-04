@@ -1,0 +1,49 @@
+# ShipCheck — Forge CI deploy (M1 spike)
+# Runs on every push to main. Authenticates the Forge CLI with the
+# FORGE_API_TOKEN repository secret (Septian's scoped token, app Forge).
+# Atlassian API tokens are Basic-auth only, so deploy runs here in CI —
+# never from the dev VM (its connector sends Bearer and gets 401).
+name: Deploy Forge app
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      FORGE_EMAIL: hadiseptian249@gmail.com
+      FORGE_API_TOKEN: ${{ secrets.FORGE_API_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Forge CLI
+        run: npm install -g @forge/cli@16.0.0
+
+      - name: Register Forge app (first run only)
+        run: |
+          if grep -q '00000000-0000-0000-0000-000000000000' manifest.yml; then
+            forge register --non-interactive --accept-terms ShipCheck
+          else
+            echo "App already registered (manifest has a real app id), skipping register."
+          fi
+
+      - name: Lint
+        run: forge lint
+
+      - name: Deploy
+        run: forge deploy --non-interactive -e development
+
+      - name: Show registered app id
+        run: "grep 'id: ari:cloud' manifest.yml || true"
