@@ -1,0 +1,288 @@
+import { useState } from "react";
+import { invoke } from "@forge/bridge";
+
+interface Signal {
+  label: string;
+  penalty: number;
+  value: number;
+  detail: string;
+}
+
+interface Blocker {
+  key: string;
+  summary: string;
+  status: string;
+  url: string;
+}
+
+interface Readiness {
+  scope: string;
+  scopeKey: string;
+  score: number;
+  band: "ready" | "caution" | "not-ready";
+  verdict: string;
+  totalIssues: number;
+  signals: Signal[];
+  goals: Array<{ name: string; url: string }>;
+  notes: string[];
+}
+
+interface HistoryRow {
+  id: number;
+  score: number;
+  band: string;
+  computedAt: string;
+  computedBy: string;
+}
+
+const BAND_LABEL: Record<string, string> = {
+  ready: "Ready to ship",
+  caution: "Ship with caution",
+  "not-ready": "Not ready",
+};
+
+function ScoreRing({ score, band }: { score: number; band: string }) {
+  const r = 52;
+  const c = 2 * Math.PI * r;
+  const color = band === "ready" ? "#1f8455" : band === "caution" ? "#b7791f" : "#c9372c";
+  return (
+    <svg className="ring" width="140" height="140" viewBox="0 0 140 140" role="img" aria-label={`Score ${score} of 100`}>
+      <circle cx="70" cy="70" r={r} fill="none" stroke="#dfe1e6" strokeWidth="12" />
+      <circle
+        cx="70"
+        cy="70"
+        r={r}
+        fill="none"
+        stroke={color}
+        strokeWidth="12"
+        strokeLinecap="round"
+        strokeDasharray={c}
+        strokeDashoffset={c * (1 - score / 100)}
+        transform="rotate(-90 70 70)"
+      />
+      <text x="70" y="66" textAnchor="middle" className="ring-score">
+        {score}
+      </text>
+      <text x="70" y="86" textAnchor="middle" className="ring-of">
+        / 100
+      </text>
+    </svg>
+  );
+}
+
+export default function App() {
+  const [projectKey, setProjectKey] = useState("");
+  const [scopeKey, setScopeKey] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<Readiness | null>(null);
+  const [blockers, setBlockers] = useState<Blocker[]>([]);
+  const [history, setHistory] = useState<HistoryRow[]>([]);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [thresholds, setThresholds] = useState<Record<string, number> | null>(null);
+  const [settingsMsg, setSettingsMsg] = useState<string | null>(null);
+
+  async function check() {
+    if (!projectKey.trim() || !scopeKey.trim()) {
+      setError("Enter a project key and a version name or epic key.");
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    setResult(null);
+    setBlockers([]);
+    try {
+      const r = (await invoke("getReadiness", { projectKey: projectKey.trim(), scopeKey: scopeKey.trim() })) as any;
+      if (r?.error) {
+        setError(String(r.error));
+        return;
+      }
+      setResult(r as Readiness);
+      const b = (await invoke("listBlockers", { projectKey: projectKey.trim(), scopeKey: scopeKey.trim() })) as any;
+      if (!b?.error && Array.isArray(b.blockers)) setBlockers(b.blockers as Blocker[]);
+      const h = (await invoke("getHistory", { scopeKey: r.scopeKey })) as any;
+      if (!h?.error && Array.isArray(h.data)) setHistory(h.data as HistoryRow[]);
+    } catch (e: any) {
+      setError(`Could not reach the backend: ${String(e?.message || e)}`);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function openSettings() {
+    if (!result) return;
+    setSettingsOpen(true);
+    setSettingsMsg(null);
+    const t = (await invoke("getThresholds", { scopeKey: result.scopeKey })) as any;
+    if (t?.error) {
+      setSettingsMsg(String(t.error));
+      return;
+    }
+    setThresholds(t.thresholds as Record<string, number>);
+  }
+
+  async function saveSettings() {
+    if (!result || !thresholds) return;
+    const r = (await invoke("saveThresholds", { scopeKey: result.scopeKey, thresholds })) as any;
+    if (r?.error) {
+      setSettingsMsg(String(r.error));
+      return;
+    }
+    setSettingsMsg("Thresholds saved. Re-run the check to apply them.");
+  }
+
+  return (
+    <div className="page">
+      <header>
+        <h1>ShipCheck</h1>
+        <p className="subtitle">Release readiness, scored from real signals — never guessed.</p>
+      </header>
+
+      <section className="card form-card">
+        <label>
+          Project key
+          <input value={projectKey} onChange={(e) => setProjectKey(e.target.value.toUpperCase())} placeholder="PROJ" />
+        </label>
+        <label>
+          Version name or epic key
+          <input value={scopeKey} onChange={(e) => setScopeKey(e.target.value)} placeholder="2.4 or PROJ-12" />
+        </label>
+        <button onClick={check} disabled={loading}>
+          {loading ? "Checking…" : "Check readiness"}
+        </button>
+      </section>
+
+      {error && (
+        <section className="card error-card" role="alert">
+          {error}
+        </section>
+      )}
+
+      {!result && !loading && !error && (
+        <section className="card empty-card">
+          Enter a project key and a version or epic to see its readiness score, blockers, and what must change before
+          shipping.
+        </section>
+      )}
+
+      {result && (
+        <>
+          <section className="card score-card">
+            <ScoreRing score={result.score} band={result.band} />
+            <div>
+              <span className={`band band-${result.band}`}>{BAND_LABEL[result.band]}</span>
+              <h2>{result.scope}</h2>
+              <p>{result.verdict}</p>
+              <p className="muted">{result.totalIssues} issue(s) in scope.</p>
+              <button className="secondary" onClick={openSettings}>
+                Tune thresholds
+              </button>
+            </div>
+          </section>
+
+          <section className="card">
+            <h2>Signals</h2>
+            <ul className="signals">
+              {result.signals.map((s) => (
+                <li key={s.label}>
+                  <strong>{s.label}</strong> — penalty {s.penalty}
+                  <span className="muted"> · {s.detail}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+
+          <section className="card">
+            <h2>Blockers ({blockers.length})</h2>
+            {blockers.length === 0 ? (
+              <p className="muted">No unresolved blockers.</p>
+            ) : (
+              <table>
+                <thead>
+                  <tr>
+                    <th>Key</th>
+                    <th>Summary</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {blockers.map((b) => (
+                    <tr key={b.key}>
+                      <td>
+                        <a href={b.url} target="_blank" rel="noreferrer">
+                          {b.key}
+                        </a>
+                      </td>
+                      <td>{b.summary}</td>
+                      <td>{b.status}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </section>
+
+          {result.goals.length > 0 && (
+            <section className="card">
+              <h2>Goals this release serves</h2>
+              <ul>
+                {result.goals.map((g) => (
+                  <li key={g.url || g.name}>
+                    <a href={g.url} target="_blank" rel="noreferrer">
+                      {g.name}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {result.notes.length > 0 && (
+            <section className="card notes-card">
+              <h2>Notes — data that could not be fully read</h2>
+              <ul>
+                {result.notes.map((n, i) => (
+                  <li key={i}>{n}</li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {history.length > 0 && (
+            <section className="card">
+              <h2>Score history</h2>
+              <ul>
+                {history.map((h) => (
+                  <li key={h.id}>
+                    {h.score}/100 — {h.band} — {new Date(h.computedAt).toLocaleString()} — {h.computedBy}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {settingsOpen && thresholds && (
+            <section className="card">
+              <h2>Thresholds</h2>
+              <p className="muted">Weights are penalty points per item; caps limit the total per signal.</p>
+              <div className="thresholds">
+                {Object.entries(thresholds).map(([k, v]) => (
+                  <label key={k}>
+                    {k}
+                    <input
+                      type="number"
+                      value={v}
+                      onChange={(e) => setThresholds({ ...thresholds, [k]: Number(e.target.value) })}
+                    />
+                  </label>
+                ))}
+              </div>
+              <button onClick={saveSettings}>Save thresholds</button>
+              {settingsMsg && <p className="muted">{settingsMsg}</p>}
+            </section>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
