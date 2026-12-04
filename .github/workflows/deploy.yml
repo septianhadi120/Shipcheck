@@ -37,7 +37,7 @@ jobs:
       - name: Register Forge app (first run only)
         run: |
           if grep -q '00000000-0000-0000-0000-000000000000' manifest.yml; then
-            forge register --non-interactive --accept-terms ShipCheck
+            forge register --non-interactive --accept-terms -s 488c242b-2dee-4232-bfb2-17a1d0f817f2 ShipCheck
           else
             echo "App already registered (manifest has a real app id), skipping register."
           fi
