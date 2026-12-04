@@ -31,9 +31,10 @@ jobs:
       - name: Install Forge CLI
         run: npm install -g @forge/cli@16.0.0
 
-            - name: Configure Forge CLI
-                    run: forge settings set usage-analytics false
-                    - name: Register Forge app (first run only)
+      - name: Configure Forge CLI
+        run: forge settings set usage-analytics false
+
+      - name: Register Forge app (first run only)
         run: |
           if grep -q '00000000-0000-0000-0000-000000000000' manifest.yml; then
             forge register --non-interactive --accept-terms ShipCheck
