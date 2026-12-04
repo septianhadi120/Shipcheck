@@ -1,0 +1,123 @@
+# ShipCheck — Release Readiness, decided by context
+# Atlassian Codegeist 2026 — Category: Apps for Software Teams
+# Bonus targets: Best Rovo Agents (rovo:agent) + Best Teamwork Graph integration
+#
+# SKELETON (M0, 3 Dec 2026). Written by hand — `forge create` needs a logged-in
+# developer-space-id, which needs Septian's API token (arrives via Secure Vault).
+# After login: `forge register` fills in app.id below, then `forge deploy`.
+#
+# DO NOT: add a license (breaks the installation link judges need), call Forge LLM
+# APIs (0 free credits — costs real money), hardcode project names/IDs.
+# All user-facing text is English.
+
+modules:
+  jira:projectPage:
+    - key: shipcheck-project-page
+      resource: main
+      resolver:
+        function: resolver
+      layout: blank
+      title: ShipCheck
+  rovo:agent:
+    - key: shipcheck-agent
+      name: ShipCheck
+      description: Answers whether a Jira release is really ready to ship, with the blockers and a go/no-go draft.
+      prompt: resource:agent-prompt;prompt.md
+      conversationStarters:
+        - Is version 2.4 ready to ship?
+        - What is blocking this release?
+        - Draft a go/no-go summary for this release
+      actions:
+        - get-readiness
+        - list-blockers
+        - draft-go-no-go
+  action:
+    - key: get-readiness
+      name: Get release readiness
+      function: getReadiness
+      actionVerb: GET
+      description: |
+        Computes the 0-100 readiness score for one Jira release (version) or epic,
+        with a transparent breakdown of every signal behind the score.
+        Use it for "is version X ready to ship" or "how ready is this epic".
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: The Jira project key, for example PROJ. Leave empty to use the project open on screen.
+        scopeKey:
+          title: Version or epic key
+          type: string
+          required: false
+          description: A Jira version name (for example 2.4) or an epic key (for example PROJ-12). Leave empty to use the version or epic open on screen.
+    - key: list-blockers
+      name: List release blockers
+      function: listBlockers
+      actionVerb: GET
+      description: |
+        Lists every blocker holding a Jira release (version) or epic back: unresolved
+        blocking issues, unassigned criticals, open decisions, stale reviews, late scope.
+        Use it for "what is blocking this release" or "show me the blockers".
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: The Jira project key, for example PROJ. Leave empty to use the project open on screen.
+        scopeKey:
+          title: Version or epic key
+          type: string
+          required: false
+          description: A Jira version name (for example 2.4) or an epic key (for example PROJ-12). Leave empty to use the version or epic open on screen.
+    - key: draft-go-no-go
+      name: Draft go/no-go summary
+      function: draftGoNoGo
+      actionVerb: GET
+      description: |
+        Drafts a go/no-go summary for one Jira release (version) or epic: the score,
+        the verdict, the top blockers, and what must change before shipping.
+        Use it for "draft a go/no-go for this release".
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: The Jira project key, for example PROJ. Leave empty to use the project open on screen.
+        scopeKey:
+          title: Version or epic key
+          type: string
+          required: false
+          description: A Jira version name (for example 2.4) or an epic key (for example PROJ-12). Leave empty to use the version or epic open on screen.
+  function:
+    - key: resolver
+      handler: index.resolver
+    - key: getReadiness
+      handler: index.getReadiness
+    - key: listBlockers
+      handler: index.listBlockers
+    - key: draftGoNoGo
+      handler: index.draftGoNoGo
+resources:
+  - key: agent-prompt
+    path: prompts
+  - key: main
+    path: static/shipcheck/build
+permissions:
+  scopes:
+    - read:jira-work
+    - read:jira-user
+    - read:confluence-content.summary
+    - read:graph:issue:jira
+    - read:graph:issue-status:jira
+    - read:graph:issue-comment:jira
+    - read:graph:user:atlassian
+    - read:graph:team:atlassian
+    - read:graph:goal:atlassian
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+  # TODO(M0): placeholder — `forge register` replaces this with the real app id after login.
+  # Never invent an app id; the CLI assigns it.
+  id: ari:cloud:ecosystem::app/00000000-0000-0000-0000-000000000000
