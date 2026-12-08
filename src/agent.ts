@@ -4,6 +4,7 @@
 // agent verbalises, with a `notes` array for anything that could not be read
 // — the prompt tells the agent to say "may be incomplete" instead of "nothing".
 import { computeReadiness, DEFAULT_THRESHOLDS, ReadinessScore, ScoringInput, Thresholds } from "./scoring";
+import { checkDecisions, isConfluenceUrl } from "./confluence";
 import { epicIssues, getIssue, isReviewStatus, JiraIssue, listVersions, remoteLinks, versionIssues } from "./jira";
 import { getThresholds, saveScore } from "./storage";
 import { twgAll, Q, workItemAri } from "./twg";
@@ -124,24 +125,42 @@ async function buildScoringInput(
     .filter((i) => daysAgo(i.created) <= thresholds.lateScopeDays)
     .map((i) => ({ key: i.key, summary: i.summary, addedDaysAgo: Math.floor(daysAgo(i.created)) }));
 
-  // Linked Confluence pages: counted as decision context, but their open/closed
-  // status is NOT verified in this skeleton (M2 wires the Confluence content
-  // API). We report the count honestly and do not penalise for it.
-  let confluenceLinks = 0;
+  // Linked Confluence decisions (M2-B): each linked page is read via the
+  // Confluence content API and classified open / closed / unknown from its
+  // lifecycle status and labels. Unknown is never guessed and never
+  // penalised — it is reported in `notes` instead.
+  const confluenceUrls: string[] = [];
   for (const issue of issues.slice(0, 20)) {
     const r = await remoteLinks(issue.key);
-    if (r.ok) confluenceLinks += r.data.filter((l) => /atlassian\.net\/wiki|\/wiki\//i.test(l.url)).length;
+    if (r.ok) {
+      for (const l of r.data) if (isConfluenceUrl(l.url)) confluenceUrls.push(l.url);
+    } else {
+      notes.push(`Remote links for ${issue.key} could not be read: ${r.error}`);
+    }
   }
   if (issues.length > 20) notes.push(`Confluence links checked for the first 20 of ${issues.length} issues only.`);
-  if (confluenceLinks > 0) {
-    notes.push(`${confluenceLinks} linked Confluence page(s) found; decision open/closed status is not verified yet.`);
+  const decisions = await checkDecisions(confluenceUrls);
+  const openDecisions = decisions
+    .filter((d) => d.status === "open")
+    .map((d) => ({ title: d.title, url: d.url }));
+  for (const d of decisions.filter((d) => d.status === "unknown")) {
+    notes.push(`Decision "${d.title}" status unknown: ${d.note}`);
+  }
+  const closedCount = decisions.filter((d) => d.status === "closed").length;
+  if (closedCount > 0) {
+    notes.push(
+      `${closedCount} linked decision(s) already closed: ${decisions
+        .filter((d) => d.status === "closed")
+        .map((d) => d.title)
+        .join(", ")}.`,
+    );
   }
 
   const input: ScoringInput = {
     scope: { type: scope.type, key: scope.name, name: scope.name },
     openBlockers: blockers.map((b) => ({ key: b.key, summary: b.summary, status: b.status })),
     unassignedCriticals,
-    openDecisions: [],
+    openDecisions,
     staleReviews,
     lateScope,
     totalIssues: issues.length,
