@@ -1,0 +1,46 @@
+# ShipCheck — one-shot Forge install (M2 live-verification setup)
+# Installs the deployed development build onto septian-hadi.atlassian.net.
+# Runs ONLY on manual dispatch — never on push — so an install failure can
+# never break the deploy pipeline. Re-dispatch after any deploy to upgrade
+# the installed version to the latest code.
+# Auth: FORGE_API_TOKEN repository secret (same as deploy.yml). The CLI is
+# authenticated in CI via env vars; never run this from the dev VM (its
+# Forge CLI auth is broken — Basic-auth surrogate problem, settled 4 Dec).
+# PRECONDITION: Jira Software must already be active on the site, otherwise
+# `forge install --product jira` fails (no Jira to install into).
+name: Install ShipCheck app
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    env:
+      FORGE_EMAIL: hadiseptian249@gmail.com
+      FORGE_API_TOKEN: ${{ secrets.FORGE_API_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Forge CLI
+        run: npm install -g @forge/cli@16.0.0
+
+      - name: Configure Forge CLI
+        run: forge settings set usage-analytics false
+
+      - name: Install app on site (or upgrade if already installed)
+        run: |
+          forge install --site septian-hadi.atlassian.net --product jira -e development --confirm-scopes --non-interactive \
+          || forge install --upgrade --site septian-hadi.atlassian.net --product jira -e development --confirm-scopes --non-interactive
+
+      - name: List installations
+        run: forge install list || true
