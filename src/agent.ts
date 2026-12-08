@@ -5,7 +5,7 @@
 // — the prompt tells the agent to say "may be incomplete" instead of "nothing".
 import { computeReadiness, DEFAULT_THRESHOLDS, ReadinessScore, ScoringInput, Thresholds } from "./scoring";
 import { checkDecisions, isConfluenceUrl } from "./confluence";
-import { epicIssues, getIssue, isReviewStatus, JiraIssue, listVersions, remoteLinks, versionIssues } from "./jira";
+import { daysInReviewStatus, epicIssues, getIssue, isReviewStatus, JiraIssue, listVersions, remoteLinks, versionIssues } from "./jira";
 import { getThresholds, saveScore } from "./storage";
 import { twgAll, Q, workItemAri } from "./twg";
 
@@ -117,9 +117,36 @@ async function buildScoringInput(
     .filter((i) => !isDone(i.status) && !i.assignee && /^(highest|high)$/i.test(i.priority || ""))
     .map((i) => ({ key: i.key, summary: i.summary, priority: i.priority || "" }));
 
-  const staleReviews = issues
-    .filter((i) => !isDone(i.status) && isReviewStatus(i.status) && daysAgo(i.updated) > thresholds.staleDays)
-    .map((i) => ({ key: i.key, summary: i.summary, daysInStatus: Math.floor(daysAgo(i.updated)) }));
+  // Stale reviews (M2-D): actual days in the review status from the
+  // changelog, not the `updated` approximation — a comment touching the
+  // issue no longer hides a stale review. When the changelog cannot be read
+  // for an issue we fall back to the approximation and say so once.
+  const staleReviews: Array<{ key: string; summary: string; daysInStatus: number }> = [];
+  let reviewAgeFallbacks = 0;
+  let reviewAgeInexact = 0;
+  for (const i of issues.filter((x) => !isDone(x.status) && isReviewStatus(x.status))) {
+    const age = await daysInReviewStatus(i);
+    let days: number;
+    if (age.ok) {
+      days = age.data.daysInStatus;
+      if (!age.data.exact) reviewAgeInexact++;
+    } else {
+      days = Math.floor(daysAgo(i.updated));
+      reviewAgeFallbacks++;
+    }
+    if (days > thresholds.staleDays) {
+      staleReviews.push({ key: i.key, summary: i.summary, daysInStatus: days });
+    }
+  }
+  if (reviewAgeFallbacks > 0) {
+    notes.push(
+      `Changelog could not be read for ${reviewAgeFallbacks} review issue(s); age approximated from last update.`,
+    );
+  } else if (reviewAgeInexact > 0) {
+    notes.push(
+      `${reviewAgeInexact} review issue(s) show no status transition in the changelog; age measured from creation.`,
+    );
+  }
 
   const lateScope = issues
     .filter((i) => daysAgo(i.created) <= thresholds.lateScopeDays)
