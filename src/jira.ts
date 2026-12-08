@@ -169,3 +169,62 @@ export async function remoteLinks(issueKey: string): Promise<Res<RemoteLink[]>> 
 export function isReviewStatus(status: string): boolean {
   return /review|in progress review|waiting for review/i.test(status);
 }
+
+// --- Stale-review age from the changelog (M2-D) ------------------------------
+// `updated` only says when the issue last changed at all (a comment refreshes
+// it), so the M0 approximation understated review age whenever anything
+// touched the issue. The changelog says exactly when the issue entered its
+// current status. Pure parsing, unit-tested in tests/jira.test.ts.
+
+export interface ChangelogHistory {
+  created: string;
+  items: Array<{ field: string; toString?: string | null }>;
+}
+
+const daysAgo = (iso: string) => (Date.now() - new Date(iso).getTime()) / 86400000;
+
+// Find when the issue entered `currentStatus`: the newest changelog history
+// whose status change lands on it. Falls back to the creation date when no
+// such transition exists (the issue was created in that status, or the
+// returned histories do not reach back far enough) — `exact` says which.
+export function reviewEntryDate(
+  histories: ChangelogHistory[],
+  currentStatus: string,
+  created: string,
+): { since: string; exact: boolean } {
+  const target = currentStatus.toLowerCase();
+  const sorted = [...histories].sort(
+    (a, b) => new Date(b.created).getTime() - new Date(a.created).getTime(),
+  );
+  for (const h of sorted) {
+    for (const it of h.items || []) {
+      if (it.field === "status" && String(it.toString || "").toLowerCase() === target) {
+        return { since: h.created, exact: true };
+      }
+    }
+  }
+  return { since: created, exact: false };
+}
+
+export interface ReviewAge {
+  daysInStatus: number;
+  /** True when a status transition into the current status was found. */
+  exact: boolean;
+}
+
+// Actual days the issue has spent in its current status, from the changelog.
+// Returns an error (caller falls back to the `updated` approximation) when
+// the changelog cannot be read.
+export async function daysInReviewStatus(issue: JiraIssue): Promise<Res<ReviewAge>> {
+  const r = await jiraGet<any>(
+    route`/rest/api/3/issue/${issue.key}?expand=changelog&fields=status,created`,
+  );
+  if (!r.ok) return err(r.error);
+  const histories = ((r.data.changelog?.histories || []) as ChangelogHistory[]).map((h) => ({
+    created: h.created,
+    items: (h.items || []).map((it: any) => ({ field: it.field, toString: it.toString ?? null })),
+  }));
+  const created = r.data.fields?.created || issue.created;
+  const entry = reviewEntryDate(histories, issue.status, created);
+  return ok({ daysInStatus: Math.floor(daysAgo(entry.since)), exact: entry.exact });
+}
