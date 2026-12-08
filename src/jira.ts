@@ -1,7 +1,7 @@
 // Jira REST helpers for ShipCheck. All calls run as the user (asUser), so
 // results are permission-filtered to what that person can already see.
 // Every helper answers { ok, data, error } and never throws.
-import api, { route } from "@forge/api";
+import api, { route, Route } from "@forge/api";
 
 export interface JiraIssue {
   key: string;
@@ -51,13 +51,19 @@ type Res<T> = Ok<T> | Err;
 const ok = <T>(data: T): Res<T> => ({ ok: true, data, error: null });
 const err = (error: string): Res<never> => ({ ok: false, data: null, error });
 
-async function jiraGet<T>(path: string): Promise<Res<T>> {
+// NOTE (M2-B): `route` is a tagged template that REJECTS a whole path passed
+// as one interpolation (`route`${path}`` throws "Disallowing path
+// manipulation attempt" for any path containing "/"). Routes must be built
+// with the path literal in the template and only single segments
+// interpolated. Verified live against @forge/api 8.4.0 (node, 8 Dec 2026):
+// whole-path interpolation throws, segment interpolation works.
+async function jiraGet<T>(url: Route): Promise<Res<T>> {
   try {
-    const res = await api.asUser().requestJira(route`${path}`);
-    if (!res.ok) return err(`jira GET ${path} failed (${res.status})`);
+    const res = await api.asUser().requestJira(url);
+    if (!res.ok) return err(`jira GET ${url.value} failed (${res.status})`);
     return ok((await res.json()) as T);
   } catch (e: any) {
-    return err(`jira GET ${path} error: ${String(e?.message || e)}`);
+    return err(`jira GET ${url.value} error: ${String(e?.message || e)}`);
   }
 }
 
@@ -89,11 +95,11 @@ function toIssue(raw: any, siteUrl: string): JiraIssue {
 const ISSUE_FIELDS = "summary,status,priority,assignee,reporter,created,updated,issuelinks";
 
 export async function getProject(projectKey: string): Promise<Res<{ key: string; name: string }>> {
-  return jiraGet<{ key: string; name: string }>(`/rest/api/3/project/${projectKey}`);
+  return jiraGet<{ key: string; name: string }>(route`/rest/api/3/project/${projectKey}`);
 }
 
 export async function listVersions(projectKey: string): Promise<Res<JiraVersion[]>> {
-  const r = await jiraGet<any[]>(`/rest/api/3/project/${projectKey}/versions`);
+  const r = await jiraGet<any[]>(route`/rest/api/3/project/${projectKey}/versions`);
   if (!r.ok) return r;
   return ok(
     r.data.map((v) => ({
@@ -126,7 +132,11 @@ export async function searchIssues(jql: string, maxResults = 100): Promise<Res<J
 }
 
 export async function getIssue(issueKey: string): Promise<Res<JiraIssue>> {
-  const r = await jiraGet<any>(`/rest/api/3/issue/${issueKey}?fields=${ISSUE_FIELDS}`);
+  // Field list is literal in the template: interpolating it would
+  // percent-encode the commas (harmless) — literal keeps the URL readable.
+  const r = await jiraGet<any>(
+    route`/rest/api/3/issue/${issueKey}?fields=summary,status,priority,assignee,reporter,created,updated,issuelinks`,
+  );
   if (!r.ok) return r;
   const siteUrl = (r.data.self || "").replace(/\/rest\/api\/3\/issue\/.*$/, "") || "";
   return ok(toIssue(r.data, siteUrl));
@@ -141,7 +151,7 @@ export async function epicIssues(epicKey: string): Promise<Res<JiraIssue[]>> {
 }
 
 export async function remoteLinks(issueKey: string): Promise<Res<RemoteLink[]>> {
-  const r = await jiraGet<any[]>(`/rest/api/3/issue/${issueKey}/remotelink`);
+  const r = await jiraGet<any[]>(route`/rest/api/3/issue/${issueKey}/remotelink`);
   if (!r.ok) return r;
   return ok(
     r.data.map((l: any) => ({
