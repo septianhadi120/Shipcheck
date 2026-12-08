@@ -52,7 +52,7 @@ jobs:
         run: forge lint --approve MAJOR_VERSION_RULE
 
       - name: Deploy
-        run: forge deploy --non-interactive -e development
+        run: forge deploy --approve MAJOR_VERSION_RULE --non-interactive -e development
 
       - name: Show registered app id
         run: "grep 'id: ari:cloud' manifest.yml || true"
