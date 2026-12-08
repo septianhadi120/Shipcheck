@@ -1,13 +1,17 @@
 # ShipCheck — one-shot Forge install (M2 live-verification setup)
-# Installs the deployed development build onto septian-hadi.atlassian.net.
+# Installs the deployed development build onto septian-hadi.atlassian.net,
+# into BOTH Jira and Confluence (the app reads Confluence decision pages via
+# read:confluence-content.summary — a Jira-only install leaves those calls
+# 403, verified live 8 Dec 2026: v1.0 scored 48 instead of 42 because both
+# decision pages were unreadable).
 # Runs ONLY on manual dispatch — never on push — so an install failure can
 # never break the deploy pipeline. Re-dispatch after any deploy to upgrade
 # the installed version to the latest code.
 # Auth: FORGE_API_TOKEN repository secret (same as deploy.yml). The CLI is
 # authenticated in CI via env vars; never run this from the dev VM (its
 # Forge CLI auth is broken — Basic-auth surrogate problem, settled 4 Dec).
-# PRECONDITION: Jira Software must already be active on the site, otherwise
-# `forge install --product jira` fails (no Jira to install into).
+# PRECONDITION: Jira Software + Confluence must already be active on the
+# site, otherwise the installs fail (no product to install into).
 name: Install ShipCheck app
 
 on:
@@ -41,6 +45,11 @@ jobs:
         run: |
           forge install --site septian-hadi.atlassian.net --product jira -e development --confirm-scopes --non-interactive \
           || forge install --upgrade --site septian-hadi.atlassian.net --product jira -e development --confirm-scopes --non-interactive
+
+      - name: Install app on site in Confluence (or upgrade if already installed)
+        run: |
+          forge install --site septian-hadi.atlassian.net --product confluence -e development --confirm-scopes --non-interactive \
+          || forge install --upgrade --site septian-hadi.atlassian.net --product confluence -e development --confirm-scopes --non-interactive
 
       - name: List installations
         run: forge install list || true
