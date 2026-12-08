@@ -97,9 +97,24 @@ export async function twgAll<T = any>(
 
 // Curated queries verified in the tutorial (Oct 2026, live site). Each query
 // starts with `query OP`; twg() swaps in the real operation name.
-// TODO(M1): after the spike downloads the TWG schema from the demo site,
-// add queries for Confluence decision pages linked to issues (if a curated
-// query exists) — until then decisions come from Jira remote links (jira.ts).
+//
+// M2-C finding (8 Dec 2026, checked against the full official catalog at
+// developer.atlassian.com/platform/teamwork-graph/curated-queries/):
+// NO curated query returns Confluence pages linked to a Jira work item.
+// The catalog has 25 fields; the closest are `jiraWorkItemLinkedExternal
+// Designs/Deployments/PullRequests` (external objects only, never Confluence
+// pages) and `confluencePageLinkedConfluencePages` (starts from a Confluence
+// page, not a Jira issue). So there is no Q.decisionPages to add — inventing
+// one would fail at runtime with a DataFetchingException. REST fallback
+// (kept): Jira remote links (jira.ts `remoteLinks`) give the linked page
+// URLs, and src/confluence.ts resolves each URL to open/closed/unknown via
+// the Confluence v1 content + labels APIs. That path also reads the page
+// lifecycle status and labels, which TWG nodes do not carry.
+// Future option (not built in M2): a persisted Cypher query registered for
+// the traversal JiraWorkItem -> remote link -> ConfluencePage (see the
+// "Persisted Cypher queries" docs). It needs a registration step with a
+// propagation delay and is unproven from this VM, so it stays a stretch
+// goal for M3+, not an M2 dependency.
 export const Q = {
   userTeams: `query OP($userId: ID!, $first: Int, $after: String) {
     atlassianUserInTeams(userId: $userId, first: $first, after: $after) {
