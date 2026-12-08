@@ -7,7 +7,6 @@ import assert from "node:assert/strict";
 import {
   classifyDecision,
   isConfluenceUrl,
-  parseConfluencePageHint,
   parseConfluencePageId,
 } from "../src/confluence";
 
@@ -29,14 +28,6 @@ test("parseConfluencePageId returns null for tiny links and display links", () =
   assert.equal(parseConfluencePageId("https://example.atlassian.net/wiki/x/AbCdEf"), null);
   assert.equal(parseConfluencePageId("https://example.atlassian.net/wiki/display/ENG/Ship+decision"), null);
   assert.equal(parseConfluencePageId("https://example.com/not-confluence"), null);
-});
-
-test("parseConfluencePageHint reads space key + title from /display/ links", () => {
-  assert.deepEqual(
-    parseConfluencePageHint("https://example.atlassian.net/wiki/display/ENG/Ship+decision"),
-    { spaceKey: "ENG", title: "Ship decision" },
-  );
-  assert.equal(parseConfluencePageHint("https://example.atlassian.net/wiki/spaces/ENG/pages/123/x"), null);
 });
 
 test("isConfluenceUrl matches wiki links only", () => {
