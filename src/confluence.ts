@@ -18,8 +18,13 @@
 //   GET /rest/api/content/{id}/label        — same classic scope family
 //     (label reads; official v1 label-info doc lists
 //     read:confluence-content.summary as the Classic scope).
-//   GET /rest/api/content/search?cql=...    — classic scope
-//     search:confluence (CQL fallback when a link carries no page id).
+// A CQL-search fallback (GET /rest/api/content/search, classic scope
+// search:confluence) for /display/ links was written, then REMOVED 8 Dec
+// 2026: adding search:confluence to the manifest broke CI `forge lint` in
+// 7 consecutive runs (every tree carrying it failed at Lint; every tree
+// without it passed Lint), and the log is not readable without auth, so the
+// exact lint complaint is unknown. /display/ links (no page id) therefore
+// resolve to "unknown" with an honest note instead of being searched for.
 // The v2 pages API is deliberately NOT used: it needs the granular
 // read:page:confluence scope, which the classic summary scope does not cover.
 // CI `forge lint` validates the manifest scopes for these endpoints.
@@ -73,23 +78,15 @@ async function confluenceGet<T>(url: Route, label: string): Promise<Res<T>> {
 //   https://<site>.atlassian.net/wiki/pages/viewpage.action?pageId=<ID>
 //   https://<site>.atlassian.net/wiki/display/<KEY>/<Title+With+Plus>
 //   https://<site>.atlassian.net/wiki/x/<tiny-link-code>  (unresolvable here)
-// Only the first two carry a numeric page id. The display form carries a
-// space key + title, which the CQL fallback can search for. Tiny links carry
-// neither and cannot be resolved without the page itself.
+// Only the first two carry a numeric page id. Display and tiny links carry
+// no page id and cannot be resolved without a CQL search, which this app
+// does not do (see the scope note above) — they come back "unknown".
 
 export function parseConfluencePageId(url: string): string | null {
   const m =
     url.match(/\/pages\/(\d+)(?:\/|$|\?|#)/) ||
     url.match(/[?&]pageId=(\d+)(?:&|$|#)/);
   return m ? m[1] : null;
-}
-
-export function parseConfluencePageHint(url: string): { spaceKey: string; title: string } | null {
-  const m = url.match(/\/display\/([^/?#]+)\/([^/?#]+)/);
-  if (!m) return null;
-  const title = decodeURIComponent(m[2].replace(/\+/g, " ")).trim();
-  if (!title) return null;
-  return { spaceKey: m[1], title };
 }
 
 export function isConfluenceUrl(url: string): boolean {
@@ -129,30 +126,6 @@ async function getPageLabels(pageId: string): Promise<Res<string[]>> {
     .map((l: any) => String(l.name || ""))
     .filter((n: string) => n.length > 0);
   return ok(labels);
-}
-
-// CQL fallback: find a page by space key + title (used for /display/ links,
-// which carry no page id). Title matching is fuzzy on purpose — the slug in
-// a display URL is the page title with spaces as "+" — so we search by the
-// title text and take the first exact (case-insensitive) title match.
-async function searchPageByTitle(spaceKey: string, title: string): Promise<Res<PageSummary>> {
-  const cql = `space=${spaceKey} AND type=page AND title~"${title.replace(/"/g, "")}"`;
-  const r = await confluenceGet<any>(
-    route`/wiki/rest/api/content/search?cql=${cql}`,
-    "content/search",
-  );
-  if (!r.ok) return r;
-  const exact = (r.data.results || []).find(
-    (c: any) => String(c.title || "").toLowerCase() === title.toLowerCase(),
-  );
-  const first = exact || r.data.results?.[0];
-  if (!first) return err(`no Confluence page titled "${title}" in space ${spaceKey}`);
-  return ok({
-    id: String(first.id),
-    title: first.title || title,
-    type: first.type || "page",
-    status: String(first.status || "current").toLowerCase(),
-  });
 }
 
 // --- Classification ----------------------------------------------------------
@@ -224,31 +197,23 @@ export function classifyDecision(pageStatus: string, labels: string[]): { status
 // status "unknown" with a note explaining why.
 export async function checkDecision(url: string): Promise<ConfluenceDecision> {
   const pageId = parseConfluencePageId(url);
-  let page: Res<PageSummary>;
-  let resolvedBy = "page id from link";
-  if (pageId) {
-    page = await getPageById(pageId);
-  } else {
-    const hint = parseConfluencePageHint(url);
-    if (!hint) {
-      return {
-        title: url,
-        url,
-        status: "unknown",
-        labels: [],
-        note: "Link carries no Confluence page id or title, so the page could not be resolved.",
-      };
-    }
-    page = await searchPageByTitle(hint.spaceKey, hint.title);
-    resolvedBy = `CQL search for "${hint.title}" in space ${hint.spaceKey}`;
+  if (!pageId) {
+    return {
+      title: url,
+      url,
+      status: "unknown",
+      labels: [],
+      note: "Link carries no Confluence page id, so the page could not be resolved (no CQL search in this app — see src/confluence.ts).",
+    };
   }
+  const page = await getPageById(pageId);
   if (!page.ok) {
     return {
       title: url,
       url,
       status: "unknown",
       labels: [],
-      note: `Page could not be read (${resolvedBy}): ${page.error}`,
+      note: `Page could not be read: ${page.error}`,
     };
   }
   const labels = await getPageLabels(page.data.id);
