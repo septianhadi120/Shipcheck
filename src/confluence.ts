@@ -1,23 +1,42 @@
-// Confluence decision-status wiring (M2-B). All calls run as the user
-// (asUser), so results are permission-filtered to what that person can
-// already see. Every helper answers { ok, data, error } and never throws.
+// Confluence decision-status wiring (M2-B, migrated to REST API v2 8 Dec 2026).
+// All calls run as the user (asUser), so results are permission-filtered to
+// what that person can already see. Every helper answers { ok, data, error }
+// and never throws.
 //
 // How a linked page becomes "open" or "closed":
 // Confluence has no built-in decision status field, so we read what the
 // page itself says:
-//   1. Page lifecycle status (v1 content API): archived / trashed pages are
+//   1. Page lifecycle status (v2 page read): archived / trashed pages are
 //      retired, so the decision they held is closed.
-//   2. Labels (v1 content-labels API): teams commonly mark decisions with
+//   2. Labels (v2, embedded in the page read via include-labels, or the
+//      dedicated labels endpoint): teams commonly mark decisions with
 //      labels such as "decided", "approved", "open" or "undecided".
 //   3. Anything else is "unknown" — reported honestly in `notes`, never
 //      guessed, and never penalised in the score.
 //
-// Endpoints used (all Confluence REST v1, under /wiki):
-//   GET /rest/api/content/{id}?status=any   — classic scope
-//     read:confluence-content.summary (no expansions used).
-//   GET /rest/api/content/{id}/label        — same classic scope family
-//     (label reads; official v1 label-info doc lists
-//     read:confluence-content.summary as the Classic scope).
+// Endpoints used (all Confluence REST v2, under /wiki/api/v2):
+//   GET /pages/{id}?include-labels=true
+//     — granular scope read:page:confluence. Returns the page (id, status,
+//       title) with its labels embedded (labels.results[].name).
+//   GET /pages/{id}/labels?limit=200
+//     — same scope. Used only when the embedded label list is truncated
+//       (labels.meta.hasMore) or missing, to fetch the full list.
+//   GET /pages/{id}?status=archived&status=trashed&status=deleted&include-labels=true
+//     — same scope. Retry for pages the default read does not return
+//       (non-current lifecycle states); the v2 equivalent of the v1
+//       ?status=any read.
+//
+// Why v2 (8 Dec 2026, verified live twice): the v1 content endpoints
+// (GET /rest/api/content/{id} and .../{id}/label) returned 410 Gone on
+// septian-hadi.atlassian.net — first 403, then 410 after the app was
+// installed into Confluence. Atlassian deprecated the v1 content endpoints
+// (RFC-19; removal announced, then carried out site by site), and a 410
+// means the endpoint has been removed on that site. The v1 code is gone:
+// keeping a v1 fallback would only add a call that always fails here.
+// The classic scope read:confluence-content.summary is removed from the
+// manifest for the same reason; the only Confluence scope the app now
+// needs is the granular read:page:confluence, which covers both the page
+// read and the labels read (official v2 API reference, fetched 8 Dec 2026).
 // A CQL-search fallback (GET /rest/api/content/search, classic scope
 // search:confluence) for /display/ links was written, then REMOVED 8 Dec
 // 2026: adding search:confluence to the manifest broke CI `forge lint` in
@@ -25,9 +44,6 @@
 // without it passed Lint), and the log is not readable without auth, so the
 // exact lint complaint is unknown. /display/ links (no page id) therefore
 // resolve to "unknown" with an honest note instead of being searched for.
-// The v2 pages API is deliberately NOT used: it needs the granular
-// read:page:confluence scope, which the classic summary scope does not cover.
-// CI `forge lint` validates the manifest scopes for these endpoints.
 import api, { route, Route } from "@forge/api";
 
 export type DecisionStatus = "open" | "closed" | "unknown";
@@ -93,39 +109,81 @@ export function isConfluenceUrl(url: string): boolean {
   return /atlassian\.net\/wiki|\/wiki\//i.test(url);
 }
 
-// --- Page reads --------------------------------------------------------------
+// --- v2 response parsing (pure; exported for unit tests) ---------------------
+// v2 page shape (GET /pages/{id}?include-labels=true):
+//   { id: "294914", status: "current", title: "...",
+//     labels: { results: [{ id, name, prefix }], meta: { hasMore, cursor } } }
+// v2 labels shape (GET /pages/{id}/labels):
+//   { results: [{ id, name, prefix }], _links: { next, base } }
 
-interface PageSummary {
+export interface ParsedV2Page {
   id: string;
   title: string;
-  type: string;
   status: string;
+  labels: string[];
+  /** True when the embedded label list is partial or absent. */
+  labelsTruncated: boolean;
 }
 
-async function getPageById(pageId: string): Promise<Res<PageSummary>> {
-  const r = await confluenceGet<any>(
-    route`/wiki/rest/api/content/${pageId}?status=any`,
-    `content/${pageId}`,
-  );
+export function parseV2Page(data: any): ParsedV2Page {
+  const labelsBlock = data?.labels;
+  const embedded = Array.isArray(labelsBlock?.results)
+    ? labelsBlock.results
+        .map((l: any) => String(l?.name || ""))
+        .filter((n: string) => n.length > 0)
+    : null;
+  return {
+    id: String(data?.id ?? ""),
+    title: data?.title || "",
+    status: String(data?.status || "current").toLowerCase(),
+    labels: embedded ?? [],
+    // An absent labels block (include-labels ignored) counts as truncated
+    // so the caller fetches the dedicated labels endpoint instead of
+    // concluding the page has no labels.
+    labelsTruncated: embedded === null || labelsBlock?.meta?.hasMore === true,
+  };
+}
+
+export function parseV2Labels(data: any): string[] {
+  return (Array.isArray(data?.results) ? data.results : [])
+    .map((l: any) => String(l?.name || ""))
+    .filter((n: string) => n.length > 0);
+}
+
+// --- Page reads --------------------------------------------------------------
+
+async function fetchPage(pageId: string, retired: boolean): Promise<Res<ParsedV2Page>> {
+  const r = retired
+    ? await confluenceGet<any>(
+        route`/wiki/api/v2/pages/${pageId}?status=archived&status=trashed&status=deleted&include-labels=true`,
+        `pages/${pageId} (retired)`,
+      )
+    : await confluenceGet<any>(
+        route`/wiki/api/v2/pages/${pageId}?include-labels=true`,
+        `pages/${pageId}`,
+      );
   if (!r.ok) return r;
-  return ok({
-    id: String(r.data.id),
-    title: r.data.title || "",
-    type: r.data.type || "page",
-    status: String(r.data.status || "current").toLowerCase(),
-  });
+  return ok(parseV2Page(r.data));
+}
+
+async function getPageById(pageId: string): Promise<Res<ParsedV2Page>> {
+  const first = await fetchPage(pageId, false);
+  if (first.ok) return first;
+  // The default read returns current pages; a retired page (archived /
+  // trashed / deleted) needs the explicit status filter. A page that does
+  // not exist at all fails both reads and stays unknown.
+  const retired = await fetchPage(pageId, true);
+  if (retired.ok) return retired;
+  return err(`${first.error}; retired-status retry also failed (${retired.error})`);
 }
 
 async function getPageLabels(pageId: string): Promise<Res<string[]>> {
   const r = await confluenceGet<any>(
-    route`/wiki/rest/api/content/${pageId}/label?limit=200`,
-    `content/${pageId}/label`,
+    route`/wiki/api/v2/pages/${pageId}/labels?limit=200`,
+    `pages/${pageId}/labels`,
   );
   if (!r.ok) return r;
-  const labels = (r.data.results || [])
-    .map((l: any) => String(l.name || ""))
-    .filter((n: string) => n.length > 0);
-  return ok(labels);
+  return ok(parseV2Labels(r.data));
 }
 
 // --- Classification ----------------------------------------------------------
@@ -216,21 +274,27 @@ export async function checkDecision(url: string): Promise<ConfluenceDecision> {
       note: `Page could not be read: ${page.error}`,
     };
   }
-  const labels = await getPageLabels(page.data.id);
-  if (!labels.ok) {
-    // Labels unreadable (for example a scope gap) — fall back to the page
-    // lifecycle status alone and say so; never guess from nothing.
-    const classified = classifyDecision(page.data.status, []);
-    return {
-      title: page.data.title || url,
-      url,
-      status: classified.status,
-      labels: [],
-      note: `${classified.note} Labels could not be read (${labels.error}).`,
-    };
+  let labels = page.data.labels;
+  let labelsNote = "";
+  if (page.data.labelsTruncated) {
+    // Embedded label list was partial or absent — fetch the full list from
+    // the dedicated endpoint. If that also fails, classify on the labels
+    // we do have (possibly none) and say so; never guess from nothing.
+    const full = await getPageLabels(page.data.id);
+    if (full.ok) {
+      labels = full.data;
+    } else {
+      labelsNote = ` Full label list could not be read (${full.error}); classification uses the labels that were returned.`;
+    }
   }
-  const classified = classifyDecision(page.data.status, labels.data);
-  return { title: page.data.title || url, url, status: classified.status, labels: labels.data, note: classified.note };
+  const classified = classifyDecision(page.data.status, labels);
+  return {
+    title: page.data.title || url,
+    url,
+    status: classified.status,
+    labels,
+    note: classified.note + labelsNote,
+  };
 }
 
 // Check every linked page. Duplicated links are checked once.

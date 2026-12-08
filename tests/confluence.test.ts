@@ -8,6 +8,8 @@ import {
   classifyDecision,
   isConfluenceUrl,
   parseConfluencePageId,
+  parseV2Labels,
+  parseV2Page,
 } from "../src/confluence";
 
 test("parseConfluencePageId reads the id from /spaces/.../pages/<id>/ links", () => {
@@ -81,4 +83,92 @@ test("classifyDecision: contradictory labels mean unknown", () => {
   const r = classifyDecision("current", ["open", "decided"]);
   assert.equal(r.status, "unknown");
   assert.match(r.note, /both open and closed/);
+});
+
+// --- v2 response parsing (Confluence REST API v2, 8 Dec 2026) ----------------
+// Live shapes: GET /wiki/api/v2/pages/{id}?include-labels=true returns
+// { id, status, title, labels: { results: [{ id, name, prefix }],
+// meta: { hasMore } } }; GET /wiki/api/v2/pages/{id}/labels returns
+// { results: [{ id, name, prefix }], _links: {...} }.
+
+test("parseV2Page reads id/title/status/labels from a v2 page with include-labels", () => {
+  const r = parseV2Page({
+    id: "294914",
+    status: "current",
+    title: "Ship 1.0 — go-live decision",
+    labels: {
+      results: [{ id: "1", name: "open", prefix: "global" }],
+      meta: { hasMore: false },
+    },
+  });
+  assert.equal(r.id, "294914");
+  assert.equal(r.title, "Ship 1.0 — go-live decision");
+  assert.equal(r.status, "current");
+  assert.deepEqual(r.labels, ["open"]);
+  assert.equal(r.labelsTruncated, false);
+});
+
+test("parseV2Page preserves archived status and closed labels", () => {
+  const r = parseV2Page({
+    id: "294927",
+    status: "archived",
+    title: "Old decision",
+    labels: { results: [{ id: "2", name: "decided", prefix: "global" }], meta: {} },
+  });
+  assert.equal(r.status, "archived");
+  assert.deepEqual(r.labels, ["decided"]);
+  assert.equal(r.labelsTruncated, false);
+});
+
+test("parseV2Page: missing labels block means truncated, not 'no labels'", () => {
+  const r = parseV2Page({ id: "123", status: "current", title: "No labels key" });
+  assert.deepEqual(r.labels, []);
+  assert.equal(r.labelsTruncated, true);
+});
+
+test("parseV2Page: labels.meta.hasMore means the embedded list is partial", () => {
+  const r = parseV2Page({
+    id: "123",
+    status: "current",
+    title: "Many labels",
+    labels: {
+      results: [{ id: "1", name: "open", prefix: "global" }],
+      meta: { hasMore: true, cursor: "abc" },
+    },
+  });
+  assert.deepEqual(r.labels, ["open"]);
+  assert.equal(r.labelsTruncated, true);
+});
+
+test("parseV2Page: empty embedded results are genuinely no labels", () => {
+  const r = parseV2Page({
+    id: "123",
+    status: "current",
+    title: "Unlabelled",
+    labels: { results: [], meta: { hasMore: false } },
+  });
+  assert.deepEqual(r.labels, []);
+  assert.equal(r.labelsTruncated, false);
+});
+
+test("parseV2Page coerces numeric ids and lowercases status", () => {
+  const r = parseV2Page({ id: 294914, status: "Current", title: "T", labels: { results: [] } });
+  assert.equal(r.id, "294914");
+  assert.equal(r.status, "current");
+});
+
+test("parseV2Labels reads names from a v2 labels list", () => {
+  assert.deepEqual(
+    parseV2Labels({
+      results: [
+        { id: "1", name: "decided", prefix: "global" },
+        { id: "2", name: "q4", prefix: "global" },
+        { id: "3", name: "", prefix: "global" },
+      ],
+    }),
+    ["decided", "q4"],
+  );
+  assert.deepEqual(parseV2Labels({ results: [] }), []);
+  assert.deepEqual(parseV2Labels({}), []);
+  assert.deepEqual(parseV2Labels(null), []);
 });
