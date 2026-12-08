@@ -1,1 +1,21 @@
-{"dependencies":{"@forge/api":"8.4.0","@forge/resolver":"^2.0.2","@forge/sql":"latest"},"description":"ShipCheck — know if a Jira release is really ready to ship. Atlassian Codegeist 2026.","devDependencies":{"@types/node":"^22.0.0","typescript":"^5.6.0"},"license":"MIT","main":"src/index.ts","name":"shipcheck","private":true,"scripts":{"typecheck":"tsc --noEmit"},"version":"0.1.0"}
+{
+  "dependencies": {
+    "@forge/api": "8.4.0",
+    "@forge/resolver": "^2.0.2",
+    "@forge/sql": "latest"
+  },
+  "description": "ShipCheck \u2014 know if a Jira release is really ready to ship. Atlassian Codegeist 2026.",
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.0"
+  },
+  "license": "MIT",
+  "main": "src/index.ts",
+  "name": "shipcheck",
+  "private": true,
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsc src/scoring.ts tests/scoring.test.ts --module commonjs --moduleResolution node --target es2022 --strict --esModuleInterop --skipLibCheck --outDir /tmp/shipcheck-test-dist && node --test /tmp/shipcheck-test-dist/tests/scoring.test.js"
+  },
+  "version": "0.1.0"
+}
