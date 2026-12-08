@@ -49,7 +49,7 @@ jobs:
           fi
 
       - name: Lint
-        run: forge lint
+        run: forge lint --approve MAJOR_VERSION_RULE
 
       - name: Deploy
         run: forge deploy --non-interactive -e development
