@@ -162,6 +162,31 @@ td {
   border-color: #f5cd47;
 }
 
+.draft {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+  background: #f4f5f7;
+  border: 1px solid #dfe1e6;
+  border-radius: 4px;
+  padding: 12px;
+  margin: 0 0 12px;
+}
+
+.timeline {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.timeline li {
+  padding: 8px 0 8px 16px;
+  border-left: 2px solid #dfe1e6;
+  margin-left: 4px;
+}
+
 .thresholds {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));

@@ -81,6 +81,10 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [thresholds, setThresholds] = useState<Record<string, number> | null>(null);
   const [settingsMsg, setSettingsMsg] = useState<string | null>(null);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [draftLoading, setDraftLoading] = useState(false);
+  const [draftError, setDraftError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
 
   async function check() {
     if (!projectKey.trim() || !scopeKey.trim()) {
@@ -91,6 +95,9 @@ export default function App() {
     setError(null);
     setResult(null);
     setBlockers([]);
+    setDraft(null);
+    setDraftError(null);
+    setCopied(false);
     try {
       const r = (await invoke("getReadiness", { projectKey: projectKey.trim(), scopeKey: scopeKey.trim() })) as any;
       if (r?.error) {
@@ -129,6 +136,36 @@ export default function App() {
       return;
     }
     setSettingsMsg("Thresholds saved. Re-run the check to apply them.");
+  }
+
+  async function draftSummary() {
+    if (!result) return;
+    setDraftLoading(true);
+    setDraftError(null);
+    setCopied(false);
+    try {
+      const d = (await invoke("draftGoNoGo", { projectKey: projectKey.trim(), scopeKey: scopeKey.trim() })) as any;
+      if (d?.error) {
+        setDraftError(String(d.error));
+        return;
+      }
+      setDraft(String(d.summary || ""));
+    } catch (e: any) {
+      setDraftError(`Could not draft the summary: ${String(e?.message || e)}`);
+    } finally {
+      setDraftLoading(false);
+    }
+  }
+
+  async function copyDraft() {
+    if (!draft) return;
+    try {
+      await navigator.clipboard.writeText(draft);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+      setDraftError("Copy failed — select the text manually.");
+    }
   }
 
   return (
@@ -176,9 +213,28 @@ export default function App() {
               <p className="muted">{result.totalIssues} issue(s) in scope.</p>
               <button className="secondary" onClick={openSettings}>
                 Tune thresholds
+              </button>{" "}
+              <button className="secondary" onClick={draftSummary} disabled={draftLoading}>
+                {draftLoading ? "Drafting…" : "Draft go/no-go"}
               </button>
             </div>
           </section>
+
+          {draftError && (
+            <section className="card error-card" role="alert">
+              {draftError}
+            </section>
+          )}
+
+          {draft !== null && (
+            <section className="card">
+              <h2>Go/No-Go draft</h2>
+              <pre className="draft">{draft}</pre>
+              <button className="secondary" onClick={copyDraft}>
+                {copied ? "Copied" : "Copy summary"}
+              </button>
+            </section>
+          )}
 
           <section className="card">
             <h2>Signals</h2>
@@ -251,12 +307,30 @@ export default function App() {
           {history.length > 0 && (
             <section className="card">
               <h2>Score history</h2>
-              <ul>
-                {history.map((h) => (
-                  <li key={h.id}>
-                    {h.score}/100 — {h.band} — {new Date(h.computedAt).toLocaleString()} — {h.computedBy}
-                  </li>
-                ))}
+              <ul className="timeline">
+                {history.map((h, i) => {
+                  // History arrives newest first (ORDER BY computed_at DESC).
+                  const prev = history[i + 1];
+                  const delta = prev ? h.score - prev.score : null;
+                  const deltaText =
+                    delta === null
+                      ? ""
+                      : delta > 0
+                        ? ` (+${delta} vs previous)`
+                        : delta < 0
+                          ? ` (${delta} vs previous)`
+                          : " (no change)";
+                  return (
+                    <li key={h.id}>
+                      <strong>{h.score}/100</strong> — {BAND_LABEL[h.band] || h.band}
+                      {deltaText}
+                      <span className="muted">
+                        {" "}
+                        · {new Date(h.computedAt).toLocaleString()} · {h.computedBy}
+                      </span>
+                    </li>
+                  );
+                })}
               </ul>
             </section>
           )}
@@ -277,7 +351,10 @@ export default function App() {
                   </label>
                 ))}
               </div>
-              <button onClick={saveSettings}>Save thresholds</button>
+              <button onClick={saveSettings}>Save thresholds</button>{" "}
+              <button className="secondary" onClick={check} disabled={loading}>
+                Re-run check
+              </button>
               {settingsMsg && <p className="muted">{settingsMsg}</p>}
             </section>
           )}
