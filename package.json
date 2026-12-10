@@ -15,7 +15,7 @@
   "private": true,
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "tsc src/scoring.ts src/confluence.ts src/jira.ts tests/scoring.test.ts tests/confluence.test.ts tests/jira.test.ts --module commonjs --moduleResolution node --target es2022 --strict --esModuleInterop --skipLibCheck --outDir /tmp/shipcheck-test-dist && NODE_PATH=\"$PWD/node_modules\" node --test /tmp/shipcheck-test-dist/tests/*.test.js"
+    "test": "tsc src/scoring.ts src/confluence.ts src/jira.ts src/actionItems.ts tests/scoring.test.ts tests/confluence.test.ts tests/jira.test.ts tests/actionItems.test.ts --module commonjs --moduleResolution node --target es2022 --strict --esModuleInterop --skipLibCheck --outDir /tmp/shipcheck-test-dist && NODE_PATH=\"$PWD/node_modules\" node --test /tmp/shipcheck-test-dist/tests/*.test.js"
   },
   "version": "0.1.0"
 }

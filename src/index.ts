@@ -2,11 +2,11 @@
 // The resolver dispatches frontend invoke() calls; the action handlers are
 // invoked by the Rovo agent (manifest function keys must match these exports).
 import Resolver from "@forge/resolver";
-import { draftGoNoGo, getReadiness, listBlockers } from "./agent";
+import { draftGoNoGo, getReadiness, listBlockers, listScopes } from "./agent";
 import { getThresholds, latestScores, saveThresholds } from "./storage";
 import { DEFAULT_THRESHOLDS } from "./scoring";
 
-export { getReadiness, listBlockers, draftGoNoGo };
+export { getReadiness, listBlockers, draftGoNoGo, listScopes };
 
 const resolverObj = new Resolver();
 
@@ -16,6 +16,10 @@ resolverObj.define("getReadiness", async (req: any) => {
 
 resolverObj.define("listBlockers", async (req: any) => {
   return listBlockers({ ...(req.payload || {}), context: req.context });
+});
+
+resolverObj.define("listScopes", async (req: any) => {
+  return listScopes({ ...(req.payload || {}), context: req.context });
 });
 
 resolverObj.define("draftGoNoGo", async (req: any) => {

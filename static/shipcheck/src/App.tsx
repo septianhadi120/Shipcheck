@@ -15,6 +15,19 @@ interface Blocker {
   url: string;
 }
 
+interface ActionItems {
+  blockers: Blocker[];
+  unassignedCriticals: Array<{ key: string; summary: string; priority: string; url: string }>;
+  openDecisions: Array<{ title: string; url: string }>;
+  staleReviews: Array<{ key: string; summary: string; daysInStatus: number; url: string }>;
+  lateScope: Array<{ key: string; summary: string; addedDaysAgo: number; url: string }>;
+}
+
+interface ScopeLists {
+  versions: Array<{ id: string; name: string }>;
+  epics: Array<{ key: string; summary: string }>;
+}
+
 interface Readiness {
   scope: string;
   scopeKey: string;
@@ -22,6 +35,7 @@ interface Readiness {
   band: "ready" | "caution" | "not-ready";
   verdict: string;
   totalIssues: number;
+  actionItems?: ActionItems;
   signals: Signal[];
   goals: Array<{ name: string; url: string }>;
   notes: string[];
@@ -85,6 +99,33 @@ export default function App() {
   const [draftLoading, setDraftLoading] = useState(false);
   const [draftError, setDraftError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [scopes, setScopes] = useState<ScopeLists | null>(null);
+  const [scopesLoading, setScopesLoading] = useState(false);
+  const [scopesError, setScopesError] = useState<string | null>(null);
+  const [scopeChoice, setScopeChoice] = useState("");
+
+  async function loadScopes() {
+    if (!projectKey.trim()) {
+      setScopesError("Enter a project key first.");
+      return;
+    }
+    setScopesLoading(true);
+    setScopesError(null);
+    setScopes(null);
+    setScopeChoice("");
+    try {
+      const r = (await invoke("listScopes", { projectKey: projectKey.trim() })) as any;
+      if (r?.error) {
+        setScopesError(String(r.error));
+        return;
+      }
+      setScopes({ versions: r.versions || [], epics: r.epics || [] });
+    } catch (e: any) {
+      setScopesError(`Could not load versions and epics: ${String(e?.message || e)}`);
+    } finally {
+      setScopesLoading(false);
+    }
+  }
 
   async function check() {
     if (!projectKey.trim() || !scopeKey.trim()) {
@@ -168,6 +209,22 @@ export default function App() {
     }
   }
 
+  // Action items from the latest check; falls back to the blockers-only
+  // list when an older backend answers without actionItems.
+  const actionItems: ActionItems = result?.actionItems ?? {
+    blockers,
+    unassignedCriticals: [],
+    openDecisions: [],
+    staleReviews: [],
+    lateScope: [],
+  };
+  const totalActionItems =
+    actionItems.blockers.length +
+    actionItems.unassignedCriticals.length +
+    actionItems.openDecisions.length +
+    actionItems.staleReviews.length +
+    actionItems.lateScope.length;
+
   return (
     <div className="page">
       <header>
@@ -178,16 +235,73 @@ export default function App() {
       <section className="card form-card">
         <label>
           Project key
-          <input value={projectKey} onChange={(e) => setProjectKey(e.target.value.toUpperCase())} placeholder="PROJ" />
+          <input
+            value={projectKey}
+            onChange={(e) => {
+              setProjectKey(e.target.value.toUpperCase());
+              setScopes(null);
+              setScopesError(null);
+              setScopeChoice("");
+            }}
+            placeholder="PROJ"
+          />
         </label>
+        <button className="secondary" onClick={loadScopes} disabled={scopesLoading || !projectKey.trim()}>
+          {scopesLoading ? "Loading…" : "Load versions & epics"}
+        </button>
+        {scopes && (
+          <label>
+            Version or epic
+            <select
+              value={scopeChoice}
+              onChange={(e) => {
+                setScopeChoice(e.target.value);
+                setScopeKey(e.target.value);
+              }}
+            >
+              <option value="">Choose a version or epic…</option>
+              {scopes.versions.length > 0 && (
+                <optgroup label="Versions">
+                  {scopes.versions.map((v) => (
+                    <option key={v.id} value={v.name}>
+                      {v.name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {scopes.epics.length > 0 && (
+                <optgroup label="Epics">
+                  {scopes.epics.map((e) => (
+                    <option key={e.key} value={e.key}>
+                      {e.key} — {e.summary}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+          </label>
+        )}
         <label>
           Version name or epic key
-          <input value={scopeKey} onChange={(e) => setScopeKey(e.target.value)} placeholder="2.4 or PROJ-12" />
+          <input
+            value={scopeKey}
+            onChange={(e) => {
+              setScopeKey(e.target.value);
+              setScopeChoice("");
+            }}
+            placeholder="2.4 or PROJ-12"
+          />
         </label>
         <button onClick={check} disabled={loading}>
           {loading ? "Checking…" : "Check readiness"}
         </button>
       </section>
+
+      {scopesError && (
+        <section className="card error-card" role="alert">
+          {scopesError}
+        </section>
+      )}
 
       {error && (
         <section className="card error-card" role="alert">
@@ -249,33 +363,101 @@ export default function App() {
           </section>
 
           <section className="card">
-            <h2>Blockers ({blockers.length})</h2>
-            {blockers.length === 0 ? (
-              <p className="muted">No unresolved blockers.</p>
-            ) : (
-              <table>
-                <thead>
-                  <tr>
-                    <th>Key</th>
-                    <th>Summary</th>
-                    <th>Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {blockers.map((b) => (
-                    <tr key={b.key}>
-                      <td>
-                        <a href={b.url} target="_blank" rel="noreferrer">
-                          {b.key}
-                        </a>
-                      </td>
-                      <td>{b.summary}</td>
-                      <td>{b.status}</td>
-                    </tr>
+            <h2>What must change ({totalActionItems})</h2>
+            {totalActionItems === 0 ? (
+              <p className="muted">Nothing blocking — every signal is clear.</p>
+            ) : null}
+
+            <div className="action-group">
+              <h3>Unresolved blockers ({actionItems.blockers.length})</h3>
+              {actionItems.blockers.length === 0 ? (
+                <p className="muted">None — good.</p>
+              ) : (
+                <ul>
+                  {actionItems.blockers.map((b) => (
+                    <li key={b.key}>
+                      <a href={b.url} target="_blank" rel="noreferrer">
+                        {b.key}
+                      </a>{" "}
+                      — {b.summary} <span className="muted">({b.status})</span>
+                    </li>
                   ))}
-                </tbody>
-              </table>
-            )}
+                </ul>
+              )}
+            </div>
+
+            <div className="action-group">
+              <h3>Unassigned criticals ({actionItems.unassignedCriticals.length})</h3>
+              {actionItems.unassignedCriticals.length === 0 ? (
+                <p className="muted">None — good.</p>
+              ) : (
+                <ul>
+                  {actionItems.unassignedCriticals.map((c) => (
+                    <li key={c.key}>
+                      <a href={c.url} target="_blank" rel="noreferrer">
+                        {c.key}
+                      </a>{" "}
+                      — {c.summary} <span className="muted">(priority: {c.priority})</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div className="action-group">
+              <h3>Open decisions ({actionItems.openDecisions.length})</h3>
+              {actionItems.openDecisions.length === 0 ? (
+                <p className="muted">None — good.</p>
+              ) : (
+                <ul>
+                  {actionItems.openDecisions.map((d) => (
+                    <li key={d.url}>
+                      <a href={d.url} target="_blank" rel="noreferrer">
+                        {d.title}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div className="action-group">
+              <h3>Stale reviews ({actionItems.staleReviews.length})</h3>
+              {actionItems.staleReviews.length === 0 ? (
+                <p className="muted">None — good.</p>
+              ) : (
+                <ul>
+                  {actionItems.staleReviews.map((s) => (
+                    <li key={s.key}>
+                      <a href={s.url} target="_blank" rel="noreferrer">
+                        {s.key}
+                      </a>{" "}
+                      — {s.summary}{" "}
+                      <span className="muted">({s.daysInStatus} days in review)</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div className="action-group">
+              <h3>Late scope ({actionItems.lateScope.length})</h3>
+              {actionItems.lateScope.length === 0 ? (
+                <p className="muted">None — good.</p>
+              ) : (
+                <ul>
+                  {actionItems.lateScope.map((s) => (
+                    <li key={s.key}>
+                      <a href={s.url} target="_blank" rel="noreferrer">
+                        {s.key}
+                      </a>{" "}
+                      — {s.summary}{" "}
+                      <span className="muted">(added {s.addedDaysAgo} days ago)</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           </section>
 
           {result.goals.length > 0 && (

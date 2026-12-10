@@ -4,8 +4,9 @@
 // agent verbalises, with a `notes` array for anything that could not be read
 // — the prompt tells the agent to say "may be incomplete" instead of "nothing".
 import { computeReadiness, DEFAULT_THRESHOLDS, ReadinessScore, ScoringInput, Thresholds } from "./scoring";
+import { ActionItems, BlockerItem, buildActionItems } from "./actionItems";
 import { checkDecisions, isConfluenceUrl } from "./confluence";
-import { daysInReviewStatus, epicIssues, getIssue, isReviewStatus, JiraIssue, listVersions, remoteLinks, versionIssues } from "./jira";
+import { daysInReviewStatus, epicIssues, getIssue, isReviewStatus, JiraIssue, listVersions, remoteLinks, searchIssues, versionIssues } from "./jira";
 import { getThresholds, saveScore } from "./storage";
 import { twgAll, Q, workItemAri } from "./twg";
 
@@ -22,9 +23,30 @@ export interface ScopeRef {
 
 export interface ReadinessResult extends ReadinessScore {
   totalIssues: number;
-  blockers: Array<{ key: string; summary: string; status: string; url: string }>;
+  blockers: BlockerItem[];
+  actionItems: ActionItems;
   goals: Array<{ name: string; url: string }>;
   notes: string[];
+}
+
+// Rovo action / resolver: list the versions and epics of a project so the
+// dashboard can offer a picker instead of free-text scope entry. Answers
+// { versions, epics } or { error } — never throws.
+export async function listScopes(payload: any) {
+  const projectKey = String(payload?.projectKey || "").trim().toUpperCase();
+  if (!projectKey) return { error: "Project key is required." };
+  const versions = await listVersions(projectKey);
+  if (!versions.ok) return { error: `Could not list versions for ${projectKey} (${versions.error}).` };
+  const epics = await searchIssues(`project = ${projectKey} AND issuetype = Epic ORDER BY updated DESC`, 100);
+  if (!epics.ok) return { error: `Could not list epics for ${projectKey} (${epics.error}).` };
+  if (versions.data.length === 0 && epics.data.length === 0) {
+    return { error: `No versions or epics found in project ${projectKey}.` };
+  }
+  return {
+    projectKey,
+    versions: versions.data.map((v) => ({ id: v.id, name: v.name })),
+    epics: epics.data.map((e) => ({ key: e.key, summary: e.summary })),
+  };
 }
 
 // Resolve project + scope from action inputs (or from context). Returns an
@@ -82,12 +104,12 @@ async function buildScoringInput(
   scope: ScopeRef,
   thresholds: Thresholds,
   notes: string[],
-): Promise<{ input: ScoringInput | null; issues: JiraIssue[]; error: string | null }> {
+): Promise<{ input: ScoringInput | null; issues: JiraIssue[]; actionItems: ActionItems | null; error: string | null }> {
   const fetched =
     scope.type === "version"
       ? await versionIssues(scope.projectKey, scope.key)
       : await epicIssues(scope.key);
-  if (!fetched.ok) return { input: null, issues: [], error: `Could not read issues in scope (${fetched.error}).` };
+  if (!fetched.ok) return { input: null, issues: [], actionItems: null, error: `Could not read issues in scope (${fetched.error}).` };
   const issues = fetched.data;
   const byKey = new Map(issues.map((i) => [i.key, i]));
 
@@ -192,7 +214,12 @@ async function buildScoringInput(
     lateScope,
     totalIssues: issues.length,
   };
-  return { input, issues, error: null };
+  // Expose the already-computed lists as actionable items (same data the
+  // scoring input carries, plus each issue's Jira URL). No scoring change.
+  const webUrlByKey: Record<string, string> = {};
+  for (const i of issues) webUrlByKey[i.key] = i.webUrl;
+  const actionItems = buildActionItems({ blockers, unassignedCriticals, openDecisions, staleReviews, lateScope, webUrlByKey });
+  return { input, issues, actionItems, error: null };
 }
 
 // Goals linked to the scope's issues via Teamwork Graph (best effort).
@@ -255,7 +282,7 @@ export async function computeScopeReadiness(
   });
   if (!saved.ok) notes.push(`Score history could not be saved (${saved.error}).`);
 
-  return { ...score, totalIssues: built.input.totalIssues, blockers, goals, notes };
+  return { ...score, totalIssues: built.input.totalIssues, blockers, actionItems: built.actionItems as ActionItems, goals, notes };
 }
 
 // Rovo action 1: readiness score.
@@ -271,6 +298,7 @@ export async function getReadiness(payload: any) {
     band: r.band,
     verdict: r.verdict,
     totalIssues: r.totalIssues,
+    actionItems: r.actionItems,
     signals: r.signals.map((s) => ({ label: s.label, penalty: s.penalty, value: s.value, detail: s.detail })),
     goals: r.goals,
     notes: r.notes,
@@ -287,6 +315,7 @@ export async function listBlockers(payload: any) {
     scope: `${resolved.scope.name} (${resolved.scope.type})`,
     score: r.score,
     blockers: r.blockers,
+    actionItems: r.actionItems,
     unassignedCriticals: r.signals.find((s) => s.id === "unassigned-criticals")?.detail || "",
     staleReviews: r.signals.find((s) => s.id === "stale-reviews")?.detail || "",
     notes: r.notes,
