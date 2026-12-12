@@ -4,7 +4,7 @@
 // agent verbalises, with a `notes` array for anything that could not be read
 // — the prompt tells the agent to say "may be incomplete" instead of "nothing".
 import { computeReadiness, DEFAULT_THRESHOLDS, ReadinessScore, ScoringInput, Thresholds } from "./scoring";
-import { ActionItems, BlockerItem, buildActionItems } from "./actionItems";
+import { ActionItems, BlockerItem, buildActionItems, formatGoNoGoDraft } from "./actionItems";
 import { checkDecisions, isConfluenceUrl } from "./confluence";
 import { daysInReviewStatus, epicIssues, getIssue, isReviewStatus, JiraIssue, listVersions, remoteLinks, searchIssues, versionIssues } from "./jira";
 import { getThresholds, saveScore } from "./storage";
@@ -32,9 +32,14 @@ export interface ReadinessResult extends ReadinessScore {
 // Rovo action / resolver: list the versions and epics of a project so the
 // dashboard can offer a picker instead of free-text scope entry. Answers
 // { versions, epics } or { error } — never throws.
+// Project keys go into JQL strings, so only accept the Jira key shape —
+// anything else (spaces, operators) is rejected instead of interpolated.
+const PROJECT_KEY = /^[A-Z][A-Z0-9_]*$/;
+
 export async function listScopes(payload: any) {
   const projectKey = String(payload?.projectKey || "").trim().toUpperCase();
   if (!projectKey) return { error: "Project key is required." };
+  if (!PROJECT_KEY.test(projectKey)) return { error: `"${projectKey}" is not a valid project key.` };
   const versions = await listVersions(projectKey);
   if (!versions.ok) return { error: `Could not list versions for ${projectKey} (${versions.error}).` };
   const epics = await searchIssues(`project = ${projectKey} AND issuetype = Epic ORDER BY updated DESC`, 100);
@@ -57,18 +62,22 @@ export async function resolveScope(payload: any): Promise<{ scope: ScopeRef | nu
   const contextIssueKey = String(payload?.context?.jira?.issueKey || "").trim().toUpperCase();
   const projectFromContext = String(payload?.context?.jira?.projectKey || "").trim().toUpperCase();
 
-  // Epic key given (PROJ-123) — project is its prefix.
-  if (/^[A-Z][A-Z0-9]+-\d+$/.test(scopeKey)) {
-    const project = projectKey || scopeKey.split("-")[0];
-    const issue = await getIssue(scopeKey);
-    if (!issue.ok) return { scope: null, error: `Could not read epic ${scopeKey} (${issue.error}).` };
+  // Epic key given (PROJ-123, any case) — project is its prefix.
+  if (/^[A-Za-z][A-Za-z0-9]+-\d+$/.test(scopeKey)) {
+    const epicKey = scopeKey.toUpperCase();
+    const project = projectKey || epicKey.split("-")[0];
+    const issue = await getIssue(epicKey);
+    if (!issue.ok) return { scope: null, error: `Could not read epic ${epicKey} (${issue.error}).` };
     return {
-      scope: { type: "epic", key: scopeKey, name: issue.data.summary || scopeKey, projectKey: project },
+      scope: { type: "epic", key: epicKey, name: issue.data.summary || epicKey, projectKey: project },
       error: null,
     };
   }
   // Version name given — needs a project to look the version up in.
   const project = projectKey || projectFromContext;
+  if (project && !PROJECT_KEY.test(project)) {
+    return { scope: null, error: `"${project}" is not a valid project key.` };
+  }
   if (scopeKey && project) {
     const versions = await listVersions(project);
     if (!versions.ok) return { scope: null, error: `Could not list versions for ${project} (${versions.error}).` };
@@ -254,6 +263,7 @@ async function scopeGoals(
 export async function computeScopeReadiness(
   scope: ScopeRef,
   payload: any,
+  opts: { saveHistory?: boolean } = {},
 ): Promise<ReadinessResult | { error: string }> {
   const notes: string[] = [];
   const t = await getThresholds(`${scope.projectKey}:${scope.name}`);
@@ -265,13 +275,16 @@ export async function computeScopeReadiness(
   const score = computeReadiness(built.input, thresholds);
   const goals = await scopeGoals(built.issues, payload?.context?.cloudId, notes);
 
-  const blockers = (built.input.openBlockers as Array<{ key: string; summary: string; status: string }>).map((b) => {
-    const found = built.issues.find((i) => i.key === b.key);
-    return { ...b, url: found ? found.webUrl : "" };
-  });
+  // Blockers may live outside the scope; actionItems already carries the
+  // URL fetched for those, so reuse it instead of re-deriving from scope
+  // issues only (which dropped external blocker URLs).
+  const blockers = (built.actionItems as ActionItems).blockers;
 
   // Best-effort history write — a storage failure must not fail the action.
-  const saved = await saveScore({
+  // Only an explicit readiness check records history; listBlockers and
+  // draftGoNoGo recompute the same score and must not add duplicate
+  // timeline entries seconds after the check that produced them.
+  const saved = opts.saveHistory === false ? { ok: true, error: null } : await saveScore({
     scopeType: scope.type,
     scopeKey: `${scope.projectKey}:${scope.name}`,
     score: score.score,
@@ -309,7 +322,7 @@ export async function getReadiness(payload: any) {
 export async function listBlockers(payload: any) {
   const resolved = await resolveScope(payload);
   if (!resolved.scope) return { error: resolved.error };
-  const r = await computeScopeReadiness(resolved.scope, payload);
+  const r = await computeScopeReadiness(resolved.scope, payload, { saveHistory: false });
   if ("error" in r) return { error: r.error };
   return {
     scope: `${resolved.scope.name} (${resolved.scope.type})`,
@@ -326,20 +339,18 @@ export async function listBlockers(payload: any) {
 export async function draftGoNoGo(payload: any) {
   const resolved = await resolveScope(payload);
   if (!resolved.scope) return { error: resolved.error };
-  const r = await computeScopeReadiness(resolved.scope, payload);
+  const r = await computeScopeReadiness(resolved.scope, payload, { saveHistory: false });
   if ("error" in r) return { error: r.error };
   const mustChange = r.signals
     .filter((s) => s.penalty > 0)
     .map((s) => `${s.label}: ${s.detail}`);
-  const lines = [
-    `Go/No-Go — ${resolved.scope.name} (${resolved.scope.type})`,
-    `Score: ${r.score}/100 — ${r.verdict}`,
-    ``,
-    `Blockers (${r.blockers.length}):`,
-    ...r.blockers.map((b) => `- ${b.key}: ${b.summary} (${b.status})`),
-    ``,
-    `Must change before shipping:`,
-    ...(mustChange.length > 0 ? mustChange.map((m) => `- ${m}`) : ["- Nothing blocking."]),
-  ];
-  return { scope: `${resolved.scope.name} (${resolved.scope.type})`, score: r.score, band: r.band, summary: lines.join("\n"), mustChange, notes: r.notes };
+  const summary = formatGoNoGoDraft({
+    scopeName: resolved.scope.name,
+    scopeType: resolved.scope.type,
+    score: r.score,
+    verdict: r.verdict,
+    mustChange,
+    actionItems: r.actionItems,
+  });
+  return { scope: `${resolved.scope.name} (${resolved.scope.type})`, score: r.score, band: r.band, summary, mustChange, actionItems: r.actionItems, notes: r.notes };
 }

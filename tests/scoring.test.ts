@@ -9,6 +9,7 @@ import {
   DEFAULT_THRESHOLDS,
   ScoringInput,
   Thresholds,
+  validateThresholds,
 } from "../src/scoring";
 
 const SCOPE = { type: "epic" as const, key: "PROJ-1", name: "PROJ-1" };
@@ -280,4 +281,12 @@ test("DEFAULT_THRESHOLDS matches the documented weights and bands", () => {
     readyAt: 85,
     cautionAt: 60,
   });
+});
+
+test("validateThresholds accepts defaults and rejects nonsense tuner input", () => {
+  assert.equal(validateThresholds(DEFAULT_THRESHOLDS), null);
+  assert.match(validateThresholds({ ...DEFAULT_THRESHOLDS, blockerEach: -1 }) || "", /blockerEach/);
+  assert.match(validateThresholds({ ...DEFAULT_THRESHOLDS, staleDays: NaN }) || "", /staleDays/);
+  assert.match(validateThresholds({ ...DEFAULT_THRESHOLDS, readyAt: 101 }) || "", /at most 100/);
+  assert.match(validateThresholds({ ...DEFAULT_THRESHOLDS, readyAt: 60, cautionAt: 85 }) || "", /cautionAt/);
 });

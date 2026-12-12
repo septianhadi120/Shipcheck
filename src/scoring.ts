@@ -59,6 +59,22 @@ export const DEFAULT_THRESHOLDS: Thresholds = {
   cautionAt: 60,
 };
 
+// Validate tuner input before it is stored: every value must be a finite
+// non-negative number, band edges must be within 0-100 with caution below
+// ready. Returns an error string, or null when the thresholds are usable.
+// Without this, a negative weight or readyAt < cautionAt silently produced
+// nonsense scores.
+export function validateThresholds(t: Thresholds): string | null {
+  for (const [key, value] of Object.entries(t)) {
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+      return `Threshold "${key}" must be a non-negative number.`;
+    }
+  }
+  if (t.readyAt > 100 || t.cautionAt > 100) return "Band edges (readyAt, cautionAt) must be at most 100.";
+  if (t.cautionAt >= t.readyAt) return "cautionAt must be lower than readyAt.";
+  return null;
+}
+
 export interface ScoringInput {
   scope: { type: "version" | "epic"; key: string; name: string };
   // Unresolved issues linked as blockers of scope work (status != Done).

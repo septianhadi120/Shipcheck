@@ -64,6 +64,56 @@ export function countActionItems(items: ActionItems): number {
 // Items whose issue is not in the map (should not happen for the four
 // issue lists, which are all derived from scope issues) get an empty URL
 // rather than a guessed one — the frontend renders those without a link.
+// Plain-text go/no-go draft built from all five action-item groups, so the
+// Rovo draft and the dashboard "What must change" section name the same
+// items. URLs are included only when present — never guessed.
+export function formatGoNoGoDraft(args: {
+  scopeName: string;
+  scopeType: string;
+  score: number;
+  verdict: string;
+  mustChange: string[];
+  actionItems: ActionItems;
+}): string {
+  const items = args.actionItems;
+  const link = (url: string) => (url ? ` (${url})` : "");
+  const group = (label: string, lines: string[]) =>
+    lines.length > 0 ? [`${label} (${lines.length}):`, ...lines.map((l) => `- ${l}`)] : [];
+  const itemLines = [
+    ...group(
+      "Unresolved blockers",
+      items.blockers.map((b) => `${b.key}: ${b.summary} (${b.status})${link(b.url)}`),
+    ),
+    ...group(
+      "Unassigned criticals",
+      items.unassignedCriticals.map((c) => `${c.key}: ${c.summary} (priority: ${c.priority})${link(c.url)}`),
+    ),
+    ...group(
+      "Open decisions",
+      items.openDecisions.map((d) => `${d.title}${link(d.url)}`),
+    ),
+    ...group(
+      "Stale reviews",
+      items.staleReviews.map((s) => `${s.key}: ${s.summary} (${s.daysInStatus} days in review)${link(s.url)}`),
+    ),
+    ...group(
+      "Late scope",
+      items.lateScope.map((s) => `${s.key}: ${s.summary} (added ${s.addedDaysAgo} days ago)${link(s.url)}`),
+    ),
+  ];
+  const lines = [
+    `Go/No-Go — ${args.scopeName} (${args.scopeType})`,
+    `Score: ${args.score}/100 — ${args.verdict}`,
+    ``,
+    `What must change (${countActionItems(items)}):`,
+    ...(itemLines.length > 0 ? itemLines : ["- Nothing blocking — every signal is clear."]),
+    ``,
+    `Signal summary:`,
+    ...(args.mustChange.length > 0 ? args.mustChange.map((m) => `- ${m}`) : ["- Nothing blocking."]),
+  ];
+  return lines.join("\n");
+}
+
 export function buildActionItems(parts: {
   blockers: BlockerItem[];
   unassignedCriticals: Array<{ key: string; summary: string; priority: string }>;

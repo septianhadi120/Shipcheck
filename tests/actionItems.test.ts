@@ -1,7 +1,7 @@
 // Unit tests for src/actionItems.ts — pure shaping only (no Forge APIs).
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { buildActionItems, countActionItems, emptyActionItems } from "../src/actionItems";
+import { buildActionItems, countActionItems, emptyActionItems, formatGoNoGoDraft } from "../src/actionItems";
 
 const URLS: Record<string, string> = {
   "SCD-1": "https://example.atlassian.net/browse/SCD-1",
@@ -69,5 +69,46 @@ describe("emptyActionItems / countActionItems", () => {
       "unassignedCriticals",
     ]);
     assert.equal(countActionItems(items), 0);
+  });
+});
+
+describe("formatGoNoGoDraft", () => {
+  it("names items from all five groups with URLs when present", () => {
+    const items = buildActionItems({
+      blockers: [{ key: "SCD-1", summary: "Blocked work", status: "In Progress", url: URLS["SCD-1"] }],
+      unassignedCriticals: [{ key: "SCD-2", summary: "No owner", priority: "Highest" }],
+      openDecisions: [{ title: "Checkout provider", url: "https://example.atlassian.net/wiki/pages/1" }],
+      staleReviews: [{ key: "SCD-3", summary: "Waiting", daysInStatus: 7 }],
+      lateScope: [{ key: "SCD-99", summary: "Just added", addedDaysAgo: 2 }],
+      webUrlByKey: URLS,
+    });
+    const draft = formatGoNoGoDraft({
+      scopeName: "v1.0",
+      scopeType: "version",
+      score: 42,
+      verdict: "Not ready to ship — score 42/100.",
+      mustChange: ["Unresolved blockers: SCD-1 (In Progress)"],
+      actionItems: items,
+    });
+    assert.match(draft, /What must change \(5\):/);
+    assert.match(draft, /Unresolved blockers \(1\):\n- SCD-1: Blocked work \(In Progress\) \(https:\/\/example\.atlassian\.net\/browse\/SCD-1\)/);
+    assert.match(draft, /Unassigned criticals \(1\):\n- SCD-2: No owner \(priority: Highest\)/);
+    assert.match(draft, /Open decisions \(1\):\n- Checkout provider/);
+    assert.match(draft, /Stale reviews \(1\):\n- SCD-3: Waiting \(7 days in review\)/);
+    // Empty URL is omitted, never rendered as "()" or a guessed link.
+    assert.match(draft, /Late scope \(1\):\n- SCD-99: Just added \(added 2 days ago\)\n/);
+    assert.doesNotMatch(draft, /\(\)/);
+  });
+
+  it("says nothing blocking when every group is empty", () => {
+    const draft = formatGoNoGoDraft({
+      scopeName: "v1.1",
+      scopeType: "version",
+      score: 88,
+      verdict: "Ready to ship — score 88/100.",
+      mustChange: [],
+      actionItems: emptyActionItems(),
+    });
+    assert.match(draft, /What must change \(0\):\n- Nothing blocking/);
   });
 });

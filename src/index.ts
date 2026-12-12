@@ -4,7 +4,7 @@
 import Resolver from "@forge/resolver";
 import { draftGoNoGo, getReadiness, listBlockers, listScopes } from "./agent";
 import { getThresholds, latestScores, saveThresholds } from "./storage";
-import { DEFAULT_THRESHOLDS } from "./scoring";
+import { DEFAULT_THRESHOLDS, validateThresholds } from "./scoring";
 
 export { getReadiness, listBlockers, draftGoNoGo, listScopes };
 
@@ -44,6 +44,8 @@ resolverObj.define("saveThresholds", async (req: any) => {
   const thresholds = req.payload?.thresholds;
   if (!scopeKey || !thresholds) return { error: "scopeKey and thresholds are required." };
   const merged = { ...DEFAULT_THRESHOLDS, ...thresholds };
+  const invalid = validateThresholds(merged);
+  if (invalid) return { error: invalid };
   const r = await saveThresholds(scopeKey, merged);
   if (!r.ok) return { error: r.error };
   return { ok: true, thresholds: merged };

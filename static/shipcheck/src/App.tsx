@@ -55,6 +55,17 @@ const BAND_LABEL: Record<string, string> = {
   "not-ready": "Not ready",
 };
 
+// Items without a URL render as plain text — an empty href would reload
+// the dashboard iframe instead of opening the issue.
+function ItemLink({ url, children }: { url: string; children: string }) {
+  if (!url) return <>{children}</>;
+  return (
+    <a href={url} target="_blank" rel="noreferrer">
+      {children}
+    </a>
+  );
+}
+
 function ScoreRing({ score, band }: { score: number; band: string }) {
   const r = 52;
   const c = 2 * Math.PI * r;
@@ -90,7 +101,6 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<Readiness | null>(null);
-  const [blockers, setBlockers] = useState<Blocker[]>([]);
   const [history, setHistory] = useState<HistoryRow[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [thresholds, setThresholds] = useState<Record<string, number> | null>(null);
@@ -135,7 +145,10 @@ export default function App() {
     setLoading(true);
     setError(null);
     setResult(null);
-    setBlockers([]);
+    setHistory([]);
+    setSettingsOpen(false);
+    setThresholds(null);
+    setSettingsMsg(null);
     setDraft(null);
     setDraftError(null);
     setCopied(false);
@@ -146,8 +159,6 @@ export default function App() {
         return;
       }
       setResult(r as Readiness);
-      const b = (await invoke("listBlockers", { projectKey: projectKey.trim(), scopeKey: scopeKey.trim() })) as any;
-      if (!b?.error && Array.isArray(b.blockers)) setBlockers(b.blockers as Blocker[]);
       const h = (await invoke("getHistory", { scopeKey: r.scopeKey })) as any;
       if (!h?.error && Array.isArray(h.data)) setHistory(h.data as HistoryRow[]);
     } catch (e: any) {
@@ -161,22 +172,30 @@ export default function App() {
     if (!result) return;
     setSettingsOpen(true);
     setSettingsMsg(null);
-    const t = (await invoke("getThresholds", { scopeKey: result.scopeKey })) as any;
-    if (t?.error) {
-      setSettingsMsg(String(t.error));
-      return;
+    try {
+      const t = (await invoke("getThresholds", { scopeKey: result.scopeKey })) as any;
+      if (t?.error) {
+        setSettingsMsg(String(t.error));
+        return;
+      }
+      setThresholds(t.thresholds as Record<string, number>);
+    } catch (e: any) {
+      setSettingsMsg(`Could not load thresholds: ${String(e?.message || e)}`);
     }
-    setThresholds(t.thresholds as Record<string, number>);
   }
 
   async function saveSettings() {
     if (!result || !thresholds) return;
-    const r = (await invoke("saveThresholds", { scopeKey: result.scopeKey, thresholds })) as any;
-    if (r?.error) {
-      setSettingsMsg(String(r.error));
-      return;
+    try {
+      const r = (await invoke("saveThresholds", { scopeKey: result.scopeKey, thresholds })) as any;
+      if (r?.error) {
+        setSettingsMsg(String(r.error));
+        return;
+      }
+      setSettingsMsg("Thresholds saved. Re-run the check to apply them.");
+    } catch (e: any) {
+      setSettingsMsg(`Could not save thresholds: ${String(e?.message || e)}`);
     }
-    setSettingsMsg("Thresholds saved. Re-run the check to apply them.");
   }
 
   async function draftSummary() {
@@ -209,10 +228,10 @@ export default function App() {
     }
   }
 
-  // Action items from the latest check; falls back to the blockers-only
-  // list when an older backend answers without actionItems.
+  // Action items from the latest check (getReadiness returns all five
+  // groups; the empty fallback only covers a malformed response).
   const actionItems: ActionItems = result?.actionItems ?? {
-    blockers,
+    blockers: [],
     unassignedCriticals: [],
     openDecisions: [],
     staleReviews: [],
@@ -376,9 +395,7 @@ export default function App() {
                 <ul>
                   {actionItems.blockers.map((b) => (
                     <li key={b.key}>
-                      <a href={b.url} target="_blank" rel="noreferrer">
-                        {b.key}
-                      </a>{" "}
+                      <ItemLink url={b.url}>{b.key}</ItemLink>{" "}
                       — {b.summary} <span className="muted">({b.status})</span>
                     </li>
                   ))}
@@ -394,9 +411,7 @@ export default function App() {
                 <ul>
                   {actionItems.unassignedCriticals.map((c) => (
                     <li key={c.key}>
-                      <a href={c.url} target="_blank" rel="noreferrer">
-                        {c.key}
-                      </a>{" "}
+                      <ItemLink url={c.url}>{c.key}</ItemLink>{" "}
                       — {c.summary} <span className="muted">(priority: {c.priority})</span>
                     </li>
                   ))}
@@ -412,9 +427,7 @@ export default function App() {
                 <ul>
                   {actionItems.openDecisions.map((d) => (
                     <li key={d.url}>
-                      <a href={d.url} target="_blank" rel="noreferrer">
-                        {d.title}
-                      </a>
+                      <ItemLink url={d.url}>{d.title}</ItemLink>
                     </li>
                   ))}
                 </ul>
@@ -429,9 +442,7 @@ export default function App() {
                 <ul>
                   {actionItems.staleReviews.map((s) => (
                     <li key={s.key}>
-                      <a href={s.url} target="_blank" rel="noreferrer">
-                        {s.key}
-                      </a>{" "}
+                      <ItemLink url={s.url}>{s.key}</ItemLink>{" "}
                       — {s.summary}{" "}
                       <span className="muted">({s.daysInStatus} days in review)</span>
                     </li>
@@ -448,9 +459,7 @@ export default function App() {
                 <ul>
                   {actionItems.lateScope.map((s) => (
                     <li key={s.key}>
-                      <a href={s.url} target="_blank" rel="noreferrer">
-                        {s.key}
-                      </a>{" "}
+                      <ItemLink url={s.url}>{s.key}</ItemLink>{" "}
                       — {s.summary}{" "}
                       <span className="muted">(added {s.addedDaysAgo} days ago)</span>
                     </li>
@@ -466,9 +475,7 @@ export default function App() {
               <ul>
                 {result.goals.map((g) => (
                   <li key={g.url || g.name}>
-                    <a href={g.url} target="_blank" rel="noreferrer">
-                      {g.name}
-                    </a>
+                    <ItemLink url={g.url}>{g.name}</ItemLink>
                   </li>
                 ))}
               </ul>
