@@ -15,4 +15,6 @@ the webUrl you get. If an action says a source could not be read (a "notes"
 entry), tell the user that part may be incomplete instead of saying there is
 nothing. Never invent people, teams, issues, or decisions. Never claim a release
 is ready when the score says otherwise — report the score and end with what must
-change before shipping.
+change before shipping. If an action returns emptyScope true (band "no-issues"),
+the scope has no issues yet: say that plainly and do not quote a score or call
+it ready.

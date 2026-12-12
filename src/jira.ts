@@ -112,23 +112,117 @@ export async function listVersions(projectKey: string): Promise<Res<JiraVersion[
   );
 }
 
-export async function searchIssues(jql: string, maxResults = 100): Promise<Res<JiraIssue[]>> {
-  try {
-    const res = await api
-      .asUser()
-      .requestJira(route`/rest/api/3/search/jql`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ jql, fields: ISSUE_FIELDS.split(","), maxResults }),
-      });
-    if (!res.ok) return err(`jira search failed (${res.status}) for jql: ${jql}`);
-    const json: any = await res.json();
-    // webUrl base is derived from the first issue's self URL host.
-    const siteUrl = (json.issues?.[0]?.self || "").replace(/\/rest\/api\/3\/issue\/.*$/, "") || "";
-    return ok((json.issues || []).map((raw: any) => toIssue(raw, siteUrl)));
-  } catch (e: any) {
-    return err(`jira search error: ${String(e?.message || e)}`);
+// --- Paginated JQL search (M4) ----------------------------------------------
+// POST /rest/api/3/search/jql pages by cursor, not offset: the request body
+// carries { jql, fields, maxResults, nextPageToken? } and each response
+// carries { issues, nextPageToken?, isLast } — there is no `total`. The last
+// page sets isLast and omits nextPageToken. (Verified against Atlassian's
+// enhanced-search docs/migration notes, CHANGE-2046, 12 Dec 2026.) The old
+// single call with maxResults=100 silently cut any scope over 100 issues.
+
+export interface SearchPage<T> {
+  issues: T[];
+  nextPageToken?: string;
+  isLast?: boolean;
+}
+
+export interface PaginatedSearch<T> {
+  issues: T[];
+  /** True when the cap stopped the walk while more results remained. */
+  truncated: boolean;
+  /** The total cap that was applied. */
+  limit: number;
+  pages: number;
+}
+
+export const SEARCH_PAGE_SIZE = 100;
+export const SEARCH_MAX_TOTAL = 1000;
+
+// Pure pagination walk over a page fetcher — unit-tested with a fake fetcher
+// in tests/jira.test.ts. Stops on isLast, on a missing token, on an empty
+// page, or on a repeated token (a misbehaving cursor must not loop forever;
+// that stop is reported as truncated, never as complete). A fetch error
+// mid-walk fails the whole search: returning the partial pages as if they
+// were the full scope would silently understate the score's inputs.
+export async function collectSearchPages<T>(
+  fetchPage: (nextPageToken: string | undefined, pageSize: number) => Promise<Res<SearchPage<T>>>,
+  opts: { pageSize?: number; maxTotal?: number } = {},
+): Promise<Res<PaginatedSearch<T>>> {
+  const pageSize = Math.max(1, opts.pageSize ?? SEARCH_PAGE_SIZE);
+  const limit = Math.max(1, opts.maxTotal ?? SEARCH_MAX_TOTAL);
+  const issues: T[] = [];
+  const seenTokens = new Set<string>();
+  let nextPageToken: string | undefined;
+  let pages = 0;
+  for (;;) {
+    const want = Math.min(pageSize, limit - issues.length);
+    const page = await fetchPage(nextPageToken, want);
+    if (!page.ok) {
+      return err(
+        pages === 0 ? page.error : `${page.error} (after ${issues.length} issue(s) in ${pages} page(s))`,
+      );
+    }
+    pages++;
+    const batch = page.data.issues || [];
+    const room = limit - issues.length;
+    issues.push(...batch.slice(0, room));
+    const droppedFromPage = batch.length > room;
+    const hasMore = !page.data.isLast && !!page.data.nextPageToken;
+    if (issues.length >= limit) {
+      return ok({ issues, truncated: droppedFromPage || hasMore, limit, pages });
+    }
+    if (!hasMore || batch.length === 0) {
+      return ok({ issues, truncated: false, limit, pages });
+    }
+    if (seenTokens.has(page.data.nextPageToken as string)) {
+      return ok({ issues, truncated: true, limit, pages });
+    }
+    seenTokens.add(page.data.nextPageToken as string);
+    nextPageToken = page.data.nextPageToken;
   }
+}
+
+export interface SearchResult {
+  issues: JiraIssue[];
+  truncated: boolean;
+  limit: number;
+}
+
+// Search all issues matching `jql`, paging 100 at a time up to `maxTotal`
+// (default 1000). Callers MUST surface `truncated` to the user (dashboard
+// notes / agent notes) — a capped scope scored as if complete is a lie.
+export async function searchIssues(jql: string, maxTotal = SEARCH_MAX_TOTAL): Promise<Res<SearchResult>> {
+  const walked = await collectSearchPages<JiraIssue>(
+    async (nextPageToken, pageSize) => {
+      try {
+        const body: Record<string, unknown> = {
+          jql,
+          fields: ISSUE_FIELDS.split(","),
+          maxResults: pageSize,
+        };
+        if (nextPageToken) body.nextPageToken = nextPageToken;
+        const res = await api.asUser().requestJira(route`/rest/api/3/search/jql`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        if (!res.ok) return err(`jira search failed (${res.status}) for jql: ${jql}`);
+        const json: any = await res.json();
+        // webUrl base is derived from the page's first issue's self URL host.
+        const siteUrl = (json.issues?.[0]?.self || "").replace(/\/rest\/api\/3\/issue\/.*$/, "") || "";
+        return ok({
+          issues: (json.issues || []).map((raw: any) => toIssue(raw, siteUrl)),
+          nextPageToken: json.nextPageToken || undefined,
+          isLast: json.isLast === true,
+        });
+      } catch (e: any) {
+        return err(`jira search error: ${String(e?.message || e)}`);
+      }
+    },
+    { maxTotal },
+  );
+  if (!walked.ok) return walked;
+  return ok({ issues: walked.data.issues, truncated: walked.data.truncated, limit: walked.data.limit });
 }
 
 export async function getIssue(issueKey: string): Promise<Res<JiraIssue>> {
@@ -142,12 +236,12 @@ export async function getIssue(issueKey: string): Promise<Res<JiraIssue>> {
   return ok(toIssue(r.data, siteUrl));
 }
 
-export async function versionIssues(projectKey: string, versionId: string): Promise<Res<JiraIssue[]>> {
-  return searchIssues(`project = ${projectKey} AND fixVersion = ${versionId} ORDER BY updated DESC`, 100);
+export async function versionIssues(projectKey: string, versionId: string): Promise<Res<SearchResult>> {
+  return searchIssues(`project = ${projectKey} AND fixVersion = ${versionId} ORDER BY updated DESC`);
 }
 
-export async function epicIssues(epicKey: string): Promise<Res<JiraIssue[]>> {
-  return searchIssues(`parent = ${epicKey} ORDER BY updated DESC`, 100);
+export async function epicIssues(epicKey: string): Promise<Res<SearchResult>> {
+  return searchIssues(`parent = ${epicKey} ORDER BY updated DESC`);
 }
 
 export async function remoteLinks(issueKey: string): Promise<Res<RemoteLink[]>> {

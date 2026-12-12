@@ -26,14 +26,16 @@ interface ActionItems {
 interface ScopeLists {
   versions: Array<{ id: string; name: string }>;
   epics: Array<{ key: string; summary: string }>;
+  notes?: string[];
 }
 
 interface Readiness {
   scope: string;
   scopeKey: string;
   score: number;
-  band: "ready" | "caution" | "not-ready";
+  band: "ready" | "caution" | "not-ready" | "no-issues";
   verdict: string;
+  emptyScope?: boolean;
   totalIssues: number;
   actionItems?: ActionItems;
   signals: Signal[];
@@ -53,7 +55,28 @@ const BAND_LABEL: Record<string, string> = {
   ready: "Ready to ship",
   caution: "Ship with caution",
   "not-ready": "Not ready",
+  "no-issues": "No issues in scope",
 };
+
+// Human labels + one-line hints for the threshold tuner, in display order.
+// Keys must match the backend Thresholds shape; unknown keys (added later)
+// still render with their raw name instead of disappearing.
+const THRESHOLD_FIELDS: Array<{ key: string; label: string; hint: string }> = [
+  { key: "blockerEach", label: "Blocker penalty (per blocker)", hint: "Points deducted for each unresolved blocker." },
+  { key: "blockerCap", label: "Blocker penalty cap", hint: "Most points blockers can deduct in total." },
+  { key: "criticalEach", label: "Unassigned critical penalty (per issue)", hint: "Points deducted for each Highest/High issue with no owner." },
+  { key: "criticalCap", label: "Unassigned critical penalty cap", hint: "Most points unassigned criticals can deduct in total." },
+  { key: "decisionEach", label: "Open decision penalty (per decision)", hint: "Points deducted for each linked decision still open." },
+  { key: "decisionCap", label: "Open decision penalty cap", hint: "Most points open decisions can deduct in total." },
+  { key: "staleReviewEach", label: "Stale review penalty (per issue)", hint: "Points deducted for each issue stuck in review." },
+  { key: "staleReviewCap", label: "Stale review penalty cap", hint: "Most points stale reviews can deduct in total." },
+  { key: "staleDays", label: "Stale review age (days)", hint: "A review counts as stale after more than this many days in review." },
+  { key: "lateScopeEach", label: "Late scope penalty (per issue)", hint: "Points deducted for each recently added issue." },
+  { key: "lateScopeCap", label: "Late scope penalty cap", hint: "Most points late scope can deduct in total." },
+  { key: "lateScopeDays", label: "Late scope window (days)", hint: "Issues created within this many days count as late scope." },
+  { key: "readyAt", label: "Ready threshold (score)", hint: 'Scores at or above this are "Ready to ship".' },
+  { key: "cautionAt", label: "Caution threshold (score)", hint: 'Scores at or above this (but below Ready) are "Ship with caution".' },
+];
 
 // Items without a URL render as plain text — an empty href would reload
 // the dashboard iframe instead of opening the issue.
@@ -129,7 +152,7 @@ export default function App() {
         setScopesError(String(r.error));
         return;
       }
-      setScopes({ versions: r.versions || [], epics: r.epics || [] });
+      setScopes({ versions: r.versions || [], epics: r.epics || [], notes: r.notes || [] });
     } catch (e: any) {
       setScopesError(`Could not load versions and epics: ${String(e?.message || e)}`);
     } finally {
@@ -322,6 +345,16 @@ export default function App() {
         </section>
       )}
 
+      {scopes?.notes && scopes.notes.length > 0 && (
+        <section className="card notes-card">
+          <ul>
+            {scopes.notes.map((n, i) => (
+              <li key={i}>{n}</li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       {error && (
         <section className="card error-card" role="alert">
           {error}
@@ -338,9 +371,11 @@ export default function App() {
       {result && (
         <>
           <section className="card score-card">
-            <ScoreRing score={result.score} band={result.band} />
+            {/* An empty scope has no score to ring — showing 100 would claim
+                "ready" for a version with nothing in it. */}
+            {!result.emptyScope && <ScoreRing score={result.score} band={result.band} />}
             <div>
-              <span className={`band band-${result.band}`}>{BAND_LABEL[result.band]}</span>
+              <span className={`band band-${result.band}`}>{BAND_LABEL[result.band] || result.band}</span>
               <h2>{result.scope}</h2>
               <p>{result.verdict}</p>
               <p className="muted">{result.totalIssues} issue(s) in scope.</p>
@@ -369,6 +404,8 @@ export default function App() {
             </section>
           )}
 
+          {!result.emptyScope && (
+            <>
           <section className="card">
             <h2>Signals</h2>
             <ul className="signals">
@@ -468,6 +505,8 @@ export default function App() {
               )}
             </div>
           </section>
+            </>
+          )}
 
           {result.goals.length > 0 && (
             <section className="card">
@@ -529,13 +568,19 @@ export default function App() {
               <h2>Thresholds</h2>
               <p className="muted">Weights are penalty points per item; caps limit the total per signal.</p>
               <div className="thresholds">
-                {Object.entries(thresholds).map(([k, v]) => (
-                  <label key={k}>
-                    {k}
+                {[
+                  ...THRESHOLD_FIELDS.filter((f) => f.key in thresholds),
+                  ...Object.keys(thresholds)
+                    .filter((k) => !THRESHOLD_FIELDS.some((f) => f.key === k))
+                    .map((k) => ({ key: k, label: k, hint: "" })),
+                ].map((f) => (
+                  <label key={f.key}>
+                    {f.label}
+                    {f.hint && <span className="threshold-hint">{f.hint}</span>}
                     <input
                       type="number"
-                      value={v}
-                      onChange={(e) => setThresholds({ ...thresholds, [k]: Number(e.target.value) })}
+                      value={thresholds[f.key]}
+                      onChange={(e) => setThresholds({ ...thresholds, [f.key]: Number(e.target.value) })}
                     />
                   </label>
                 ))}

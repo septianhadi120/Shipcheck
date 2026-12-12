@@ -135,6 +135,18 @@ button.secondary {
   color: #c9372c;
 }
 
+.band-no-issues {
+  background: #eae6ff;
+  color: #403294;
+}
+
+.threshold-hint {
+  font-size: 12px;
+  font-weight: 400;
+  color: #5e6c84;
+  line-height: 1.35;
+}
+
 .muted {
   color: #5e6c84;
 }

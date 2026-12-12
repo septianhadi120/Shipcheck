@@ -50,6 +50,38 @@ export function emptyActionItems(): ActionItems {
   return { blockers: [], unassignedCriticals: [], openDecisions: [], staleReviews: [], lateScope: [] };
 }
 
+// --- Empty scope (M4) --------------------------------------------------------
+// A scope with zero issues has no penalties, so the pure scoring engine
+// returns 100 / "ready" — arithmetically true and completely misleading: an
+// empty version is not ready to ship, it is not scoped yet. The engine stays
+// untouched (demo scores must not move); this presentation-layer state is
+// what the dashboard, the go/no-go draft, and the Rovo agent show instead.
+
+export type PresentedBand = "ready" | "caution" | "not-ready" | "no-issues";
+
+export interface PresentedReadiness {
+  band: PresentedBand;
+  verdict: string;
+  emptyScope: boolean;
+}
+
+export function applyEmptyScopeState(args: {
+  band: "ready" | "caution" | "not-ready";
+  verdict: string;
+  totalIssues: number;
+  scopeName: string;
+  scopeType: string;
+}): PresentedReadiness {
+  if (args.totalIssues > 0) {
+    return { band: args.band, verdict: args.verdict, emptyScope: false };
+  }
+  return {
+    band: "no-issues",
+    verdict: `No issues in scope — "${args.scopeName}" (${args.scopeType}) has nothing to score yet. Add issues to it and run the check again.`,
+    emptyScope: true,
+  };
+}
+
 export function countActionItems(items: ActionItems): number {
   return (
     items.blockers.length +
@@ -74,7 +106,17 @@ export function formatGoNoGoDraft(args: {
   verdict: string;
   mustChange: string[];
   actionItems: ActionItems;
+  /** Zero issues in scope: no score line, no "nothing blocking" — say so. */
+  emptyScope?: boolean;
 }): string {
+  if (args.emptyScope) {
+    return [
+      `Go/No-Go — ${args.scopeName} (${args.scopeType})`,
+      `No issues in scope — there is nothing to score yet, so this is neither a go nor a no-go.`,
+      ``,
+      `Add issues to this ${args.scopeType} and run the check again.`,
+    ].join("\n");
+  }
   const items = args.actionItems;
   const link = (url: string) => (url ? ` (${url})` : "");
   const group = (label: string, lines: string[]) =>

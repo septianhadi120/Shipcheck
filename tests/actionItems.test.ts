@@ -1,7 +1,7 @@
 // Unit tests for src/actionItems.ts — pure shaping only (no Forge APIs).
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { buildActionItems, countActionItems, emptyActionItems, formatGoNoGoDraft } from "../src/actionItems";
+import { applyEmptyScopeState, buildActionItems, countActionItems, emptyActionItems, formatGoNoGoDraft } from "../src/actionItems";
 
 const URLS: Record<string, string> = {
   "SCD-1": "https://example.atlassian.net/browse/SCD-1",
@@ -110,5 +110,65 @@ describe("formatGoNoGoDraft", () => {
       actionItems: emptyActionItems(),
     });
     assert.match(draft, /What must change \(0\):\n- Nothing blocking/);
+  });
+});
+
+describe("applyEmptyScopeState", () => {
+  it("replaces a blind 100/ready with the no-issues state for a zero-issue scope", () => {
+    const r = applyEmptyScopeState({
+      band: "ready",
+      verdict: "Ready to ship — score 100/100. No blocking signal remains.",
+      totalIssues: 0,
+      scopeName: "v2.0",
+      scopeType: "version",
+    });
+    assert.equal(r.band, "no-issues");
+    assert.equal(r.emptyScope, true);
+    assert.match(r.verdict, /No issues in scope/);
+    assert.doesNotMatch(r.verdict, /Ready to ship/);
+    assert.doesNotMatch(r.verdict, /100\/100/);
+  });
+
+  it("leaves band and verdict untouched when the scope has issues", () => {
+    const ready = applyEmptyScopeState({
+      band: "ready",
+      verdict: "Ready to ship — score 88/100. No blocking signal remains.",
+      totalIssues: 12,
+      scopeName: "v1.1",
+      scopeType: "version",
+    });
+    assert.deepEqual(ready, {
+      band: "ready",
+      verdict: "Ready to ship — score 88/100. No blocking signal remains.",
+      emptyScope: false,
+    });
+    const notReady = applyEmptyScopeState({
+      band: "not-ready",
+      verdict: "Not ready to ship — score 42/100. Blockers must be resolved first.",
+      totalIssues: 9,
+      scopeName: "v1.0",
+      scopeType: "version",
+    });
+    assert.equal(notReady.band, "not-ready");
+    assert.equal(notReady.emptyScope, false);
+  });
+});
+
+describe("formatGoNoGoDraft empty scope", () => {
+  it("says no issues in scope instead of quoting a ready score", () => {
+    const draft = formatGoNoGoDraft({
+      scopeName: "v2.0",
+      scopeType: "version",
+      score: 100,
+      verdict: "No issues in scope — nothing to score yet.",
+      mustChange: [],
+      actionItems: emptyActionItems(),
+      emptyScope: true,
+    });
+    assert.match(draft, /Go\/No-Go — v2\.0 \(version\)/);
+    assert.match(draft, /No issues in scope/);
+    assert.doesNotMatch(draft, /Score: 100\/100/);
+    assert.doesNotMatch(draft, /Nothing blocking/);
+    assert.doesNotMatch(draft, /Ready to ship/);
   });
 });

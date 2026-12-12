@@ -4,7 +4,7 @@
 // agent verbalises, with a `notes` array for anything that could not be read
 // — the prompt tells the agent to say "may be incomplete" instead of "nothing".
 import { computeReadiness, DEFAULT_THRESHOLDS, ReadinessScore, ScoringInput, Thresholds } from "./scoring";
-import { ActionItems, BlockerItem, buildActionItems, formatGoNoGoDraft } from "./actionItems";
+import { ActionItems, applyEmptyScopeState, BlockerItem, buildActionItems, formatGoNoGoDraft, PresentedBand } from "./actionItems";
 import { checkDecisions, isConfluenceUrl } from "./confluence";
 import { daysInReviewStatus, epicIssues, getIssue, isReviewStatus, JiraIssue, listVersions, remoteLinks, searchIssues, versionIssues } from "./jira";
 import { getThresholds, saveScore } from "./storage";
@@ -21,7 +21,11 @@ export interface ScopeRef {
   projectKey: string;
 }
 
-export interface ReadinessResult extends ReadinessScore {
+export interface ReadinessResult extends Omit<ReadinessScore, "band"> {
+  // "no-issues" is a presentation band for a zero-issue scope (see
+  // applyEmptyScopeState) — the scoring engine's own bands are unchanged.
+  band: PresentedBand;
+  emptyScope: boolean;
   totalIssues: number;
   blockers: BlockerItem[];
   actionItems: ActionItems;
@@ -44,13 +48,20 @@ export async function listScopes(payload: any) {
   if (!versions.ok) return { error: `Could not list versions for ${projectKey} (${versions.error}).` };
   const epics = await searchIssues(`project = ${projectKey} AND issuetype = Epic ORDER BY updated DESC`, 100);
   if (!epics.ok) return { error: `Could not list epics for ${projectKey} (${epics.error}).` };
-  if (versions.data.length === 0 && epics.data.length === 0) {
+  if (versions.data.length === 0 && epics.data.issues.length === 0) {
     return { error: `No versions or epics found in project ${projectKey}.` };
+  }
+  const notes: string[] = [];
+  if (epics.data.truncated) {
+    notes.push(
+      `Showing the ${epics.data.limit} most recently updated epics in ${projectKey}; older epics are not listed — type the epic key directly.`,
+    );
   }
   return {
     projectKey,
     versions: versions.data.map((v) => ({ id: v.id, name: v.name })),
-    epics: epics.data.map((e) => ({ key: e.key, summary: e.summary })),
+    epics: epics.data.issues.map((e) => ({ key: e.key, summary: e.summary })),
+    notes,
   };
 }
 
@@ -119,7 +130,12 @@ async function buildScoringInput(
       ? await versionIssues(scope.projectKey, scope.key)
       : await epicIssues(scope.key);
   if (!fetched.ok) return { input: null, issues: [], actionItems: null, error: `Could not read issues in scope (${fetched.error}).` };
-  const issues = fetched.data;
+  const issues = fetched.data.issues;
+  if (fetched.data.truncated) {
+    notes.push(
+      `This scope has more than ${fetched.data.limit} issues; only the ${fetched.data.limit} most recently updated were scored, so the score may be incomplete.`,
+    );
+  }
   const byKey = new Map(issues.map((i) => [i.key, i]));
 
   // Open blockers: issues linked as "is blocked by" an unresolved issue.
@@ -273,6 +289,19 @@ export async function computeScopeReadiness(
   const built = await buildScoringInput(scope, thresholds, notes);
   if (!built.input) return { error: built.error as string };
   const score = computeReadiness(built.input, thresholds);
+  // Zero issues would present as 100 / "Ready to ship" — replace band and
+  // verdict with the honest empty state everywhere downstream (dashboard,
+  // draft, agent summary). The engine's score math is untouched.
+  const presented = applyEmptyScopeState({
+    band: score.band,
+    verdict: score.verdict,
+    totalIssues: built.input.totalIssues,
+    scopeName: scope.name,
+    scopeType: scope.type,
+  });
+  if (presented.emptyScope) {
+    notes.push(`No issues in scope: "${scope.name}" (${scope.type}) is empty, so no readiness score applies.`);
+  }
   const goals = await scopeGoals(built.issues, payload?.context?.cloudId, notes);
 
   // Blockers may live outside the scope; actionItems already carries the
@@ -283,8 +312,10 @@ export async function computeScopeReadiness(
   // Best-effort history write — a storage failure must not fail the action.
   // Only an explicit readiness check records history; listBlockers and
   // draftGoNoGo recompute the same score and must not add duplicate
-  // timeline entries seconds after the check that produced them.
-  const saved = opts.saveHistory === false ? { ok: true, error: null } : await saveScore({
+  // timeline entries seconds after the check that produced them. An empty
+  // scope records nothing either — a 100 in the timeline for a version with
+  // no issues would read as a real "ready" check.
+  const saved = opts.saveHistory === false || presented.emptyScope ? { ok: true, error: null } : await saveScore({
     scopeType: scope.type,
     scopeKey: `${scope.projectKey}:${scope.name}`,
     score: score.score,
@@ -295,7 +326,17 @@ export async function computeScopeReadiness(
   });
   if (!saved.ok) notes.push(`Score history could not be saved (${saved.error}).`);
 
-  return { ...score, totalIssues: built.input.totalIssues, blockers, actionItems: built.actionItems as ActionItems, goals, notes };
+  return {
+    ...score,
+    band: presented.band,
+    verdict: presented.verdict,
+    emptyScope: presented.emptyScope,
+    totalIssues: built.input.totalIssues,
+    blockers,
+    actionItems: built.actionItems as ActionItems,
+    goals,
+    notes,
+  };
 }
 
 // Rovo action 1: readiness score.
@@ -310,6 +351,7 @@ export async function getReadiness(payload: any) {
     score: r.score,
     band: r.band,
     verdict: r.verdict,
+    emptyScope: r.emptyScope,
     totalIssues: r.totalIssues,
     actionItems: r.actionItems,
     signals: r.signals.map((s) => ({ label: s.label, penalty: s.penalty, value: s.value, detail: s.detail })),
@@ -327,6 +369,10 @@ export async function listBlockers(payload: any) {
   return {
     scope: `${resolved.scope.name} (${resolved.scope.type})`,
     score: r.score,
+    band: r.band,
+    verdict: r.verdict,
+    emptyScope: r.emptyScope,
+    totalIssues: r.totalIssues,
     blockers: r.blockers,
     actionItems: r.actionItems,
     unassignedCriticals: r.signals.find((s) => s.id === "unassigned-criticals")?.detail || "",
@@ -351,6 +397,7 @@ export async function draftGoNoGo(payload: any) {
     verdict: r.verdict,
     mustChange,
     actionItems: r.actionItems,
+    emptyScope: r.emptyScope,
   });
-  return { scope: `${resolved.scope.name} (${resolved.scope.type})`, score: r.score, band: r.band, summary, mustChange, actionItems: r.actionItems, notes: r.notes };
+  return { scope: `${resolved.scope.name} (${resolved.scope.type})`, score: r.score, band: r.band, verdict: r.verdict, emptyScope: r.emptyScope, totalIssues: r.totalIssues, summary, mustChange, actionItems: r.actionItems, notes: r.notes };
 }
