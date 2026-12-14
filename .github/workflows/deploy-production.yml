@@ -1,0 +1,50 @@
+# ShipCheck — production deploy (M4, judge installation link)
+# Manual dispatch ONLY. Deploys the current main HEAD to the Forge
+# PRODUCTION environment so the Developer Console can enable Sharing
+# and generate the installation link judges use.
+# Auth: FORGE_API_TOKEN repository secret (same as deploy.yml).
+# After this succeeds: Developer Console > ShipCheck > Distribution >
+# Enable Sharing > copy installation link. App must stay UNLICENSED.
+name: Deploy ShipCheck to production
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-production:
+    runs-on: ubuntu-latest
+    env:
+      FORGE_EMAIL: hadiseptian249@gmail.com
+      FORGE_API_TOKEN: ${{ secrets.FORGE_API_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Install Forge CLI
+        run: npm install -g @forge/cli@16.0.0
+
+      - name: Configure Forge CLI
+        run: forge settings set usage-analytics false
+
+      - name: Lint
+        run: forge lint --approve MAJOR_VERSION_RULE
+
+      - name: Deploy to production
+        run: forge deploy --approve MAJOR_VERSION_RULE --non-interactive -e production
+
+      - name: List installations
+        run: forge install list || true
